@@ -3,6 +3,7 @@ import { useColors } from "@/styles/theme";
 import { useWordWiseStore } from "@readany/core/stores/wordwise-store";
 import type { WordWiseAIStatus } from "@readany/core/wordwise/ai";
 import { clearWordWiseAICache } from "@readany/core/wordwise/cache";
+import { normalizeWordKey } from "@readany/core/wordwise/dictionary";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
@@ -30,19 +31,21 @@ export function WordWiseSheet({
     setHintLevel,
     setAIRefineEnabled,
   } = useWordWiseStore();
-  const [showKnown, setShowKnown] = useState(false);
+  const [wordList, setWordList] = useState<"known" | "customWords" | null>(null);
+  const showKnown = wordList === "known";
+  const showCustom = wordList === "customWords";
   const title = t("reader.wordwise.title");
   const enabled = !isFixedLayout && bookWordWiseEnabled[bookId] === true;
   return (
     <SheetShell
       visible={visible}
       onClose={() => {
-        setShowKnown(false);
+        setWordList(null);
         onClose();
       }}
       placement="bottom"
       maxHeight={580}
-      keyboardAware={showKnown}
+      keyboardAware={showKnown || showCustom}
     >
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.stack}>
         <View style={styles.row}>
@@ -100,8 +103,17 @@ export function WordWiseSheet({
             </View>
             <Pressable
               accessibilityRole="button"
+              accessibilityState={{ expanded: showCustom }}
+              onPress={() => setWordList(showCustom ? null : "customWords")}
+              style={styles.action}
+            >
+              <Text style={{ color: colors.primary }}>{t("reader.wordwise.customWords")}</Text>
+            </Pressable>
+            {showCustom && <WordWiseCustomWordsRow showTitle={false} />}
+            <Pressable
+              accessibilityRole="button"
               accessibilityState={{ expanded: showKnown }}
-              onPress={() => setShowKnown(!showKnown)}
+              onPress={() => setWordList(showKnown ? null : "known")}
               style={styles.action}
             >
               <Text style={{ color: colors.primary }}>{t("reader.wordwise.known")}</Text>
@@ -111,6 +123,70 @@ export function WordWiseSheet({
         )}
       </ScrollView>
     </SheetShell>
+  );
+}
+
+export function WordWiseCustomWordsRow({ showTitle = true }: { showTitle?: boolean }) {
+  const { t } = useTranslation();
+  const colors = useColors();
+  const { customWords, removeCustomWord, clearCustomWords } = useWordWiseStore();
+  const [query, setQuery] = useState("");
+  const search = normalizeWordKey(query);
+  const entries = Object.values(customWords);
+  const filtered = entries
+    .filter(
+      ({ lemma, gloss }) => lemma.includes(search) || normalizeWordKey(gloss).includes(search),
+    )
+    .sort((a, b) => b.addedAt - a.addedAt);
+  return (
+    <View style={styles.stack}>
+      {showTitle && (
+        <Text style={[styles.title, { color: colors.foreground }]}>
+          {t("reader.wordwise.customWords")}
+        </Text>
+      )}
+      <TextInput
+        accessibilityLabel={t("reader.wordwise.searchCustom")}
+        placeholder={t("reader.wordwise.searchCustom")}
+        placeholderTextColor={colors.mutedForeground}
+        value={query}
+        onChangeText={setQuery}
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={[styles.input, { color: colors.foreground, borderColor: colors.border }]}
+      />
+      {!filtered.length && (
+        <Text style={{ color: colors.mutedForeground }}>
+          {t(entries.length ? "reader.wordwise.empty" : "reader.wordwise.emptyCustom")}
+        </Text>
+      )}
+      {filtered.map(({ lemma, gloss }) => (
+        <View key={lemma} style={styles.row}>
+          <View style={styles.entry}>
+            <Text style={{ color: colors.foreground }}>{lemma}</Text>
+            <Text style={{ color: colors.mutedForeground }}>{gloss}</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${t("reader.wordwise.remove")} ${lemma}`}
+            onPress={() => removeCustomWord(lemma)}
+            style={styles.action}
+          >
+            <Text style={{ color: colors.primary }}>{t("reader.wordwise.remove")}</Text>
+          </Pressable>
+        </View>
+      ))}
+      <Pressable
+        accessibilityRole="button"
+        disabled={!entries.length}
+        onPress={clearCustomWords}
+        style={styles.action}
+      >
+        <Text style={{ color: entries.length ? colors.primary : colors.mutedForeground }}>
+          {t("reader.wordwise.clearCustom")}
+        </Text>
+      </Pressable>
+    </View>
   );
 }
 
@@ -194,6 +270,7 @@ const styles = StyleSheet.create({
   stack: { gap: 10, paddingVertical: 8 },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 },
   title: { fontSize: 17, fontWeight: "600" },
+  entry: { flex: 1 },
   level: {
     flex: 1,
     minHeight: 44,

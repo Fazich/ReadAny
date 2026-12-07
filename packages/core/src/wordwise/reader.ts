@@ -1,4 +1,5 @@
 import {
+  type WordWiseCustomWord,
   type WordWiseDictionary,
   type WordWiseLevel,
   type WordWiseOccurrence,
@@ -18,6 +19,7 @@ export interface WordWiseOptions {
   enabled: boolean;
   hintLevel: WordWiseLevel;
   knownWords: string[];
+  customWords?: Record<string, WordWiseCustomWord>;
   aiRefineEnabled: boolean;
   dictionaryUrl: string;
 }
@@ -41,6 +43,30 @@ let nextDocVersion = 0;
 
 type DocumentMutation = <T>(doc: Document, index: number, mutate: () => T) => T;
 
+function sameCustomWords(
+  previous: WordWiseOptions["customWords"],
+  current: WordWiseOptions["customWords"],
+) {
+  if (previous === current) return true;
+  const beforeWords = previous ?? {};
+  const afterWords = current ?? {};
+  const keys = Object.keys(beforeWords);
+  return (
+    keys.length === Object.keys(afterWords).length &&
+    keys.every((key) => {
+      if (!Object.prototype.hasOwnProperty.call(afterWords, key)) return false;
+      const before = beforeWords[key];
+      const after = afterWords[key];
+      return (
+        before.lemma === after.lemma &&
+        before.gloss === after.gloss &&
+        before.phonetic === after.phonetic &&
+        before.detail === after.detail
+      );
+    })
+  );
+}
+
 export class WordWiseReader {
   private sections = new Map<number, Section>();
   private options?: WordWiseOptions;
@@ -63,7 +89,8 @@ export class WordWiseReader {
       !previous ||
       previous.enabled !== options.enabled ||
       previous.hintLevel !== options.hintLevel ||
-      previous.dictionaryUrl !== options.dictionaryUrl;
+      previous.dictionaryUrl !== options.dictionaryUrl ||
+      !sameCustomWords(previous.customWords, options.customWords);
     if (!reinject && previous && previous.knownWords !== options.knownWords) {
       const known = new Set(options.knownWords);
       reinject = previous.knownWords.some((lemma) => !known.has(lemma));
@@ -193,6 +220,7 @@ export class WordWiseReader {
           current.hintLevel,
           current.knownWords,
           this.lineHeight,
+          current.customWords,
         ),
       );
       section.ready = true;
@@ -220,12 +248,14 @@ export class WordWiseReader {
         this.requestedVersion === section.version
       )
         return;
+      const occurrences = section.occurrences.filter((item) => !item.isCustom);
+      if (!occurrences.length) return;
       this.requestedVersion = section.version;
       this.onActiveReady({
         bookId: this.bookId,
         sectionIndex,
         docVersion: section.version,
-        occurrences: section.occurrences,
+        occurrences,
       });
     });
   }

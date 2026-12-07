@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 /**
  * ReadSettings — reading view settings using shadcn components
  */
@@ -8,8 +10,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { useAppStore } from "@/stores/app-store";
@@ -18,10 +18,11 @@ import { useFontStore } from "@readany/core/stores";
 import { type RubyMode, useRubyStore } from "@readany/core/stores/ruby-store";
 import { useWordWiseStore } from "@readany/core/stores/wordwise-store";
 import { clearWordWiseAICache } from "@readany/core/wordwise/cache";
-import { toast } from "sonner";
+import { normalizeWordKey } from "@readany/core/wordwise/dictionary";
 import { Download, Loader2, Trash2 } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 
 export function ReadSettingsPanel() {
   const { t } = useTranslation();
@@ -345,14 +346,63 @@ export function WordWiseKnownWords() {
   );
 }
 
+export function WordWiseCustomWords() {
+  const { t } = useTranslation();
+  const { customWords, removeCustomWord, clearCustomWords } = useWordWiseStore();
+  const [query, setQuery] = useState("");
+  const search = normalizeWordKey(query);
+  const entries = Object.values(customWords);
+  const filtered = entries
+    .filter(
+      ({ lemma, gloss }) => lemma.includes(search) || normalizeWordKey(gloss).includes(search),
+    )
+    .sort((a, b) => b.addedAt - a.addedAt);
+  return (
+    <div className="space-y-2">
+      <Input
+        type="search"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={t("reader.wordwise.searchCustom")}
+        aria-label={t("reader.wordwise.searchCustom")}
+      />
+      {filtered.length > 0 && (
+        <ul className="max-h-48 divide-y overflow-y-auto">
+          {filtered.map(({ lemma, gloss }) => (
+            <li key={lemma} className="flex items-center justify-between gap-2 py-1 text-sm">
+              <div className="min-w-0 break-words">
+                <p className="font-medium">{lemma}</p>
+                <p className="text-muted-foreground">{gloss}</p>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => removeCustomWord(lemma)}>
+                {t("reader.wordwise.remove")}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {filtered.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          {t(entries.length ? "reader.wordwise.empty" : "reader.wordwise.emptyCustom")}
+        </p>
+      )}
+      <Button variant="outline" size="sm" disabled={!entries.length} onClick={clearCustomWords}>
+        {t("reader.wordwise.clearCustom")}
+      </Button>
+    </div>
+  );
+}
+
 function WordWiseSettingsSection() {
   const { t } = useTranslation();
   const [clearing, setClearing] = useState(false);
   return (
     <section className="space-y-3 rounded-lg bg-muted/60 p-4">
       <h2 className="text-sm font-medium">
-        {t("reader.wordwise.title")} · {t("reader.wordwise.known")}
+        {t("reader.wordwise.title")} · {t("reader.wordwise.customWords")}
       </h2>
+      <WordWiseCustomWords />
+      <h2 className="border-t pt-3 text-sm font-medium">{t("reader.wordwise.known")}</h2>
       <WordWiseKnownWords />
       <Button
         variant="outline"

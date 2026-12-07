@@ -4,6 +4,7 @@ import { loadWordWiseDictionaryMobile } from "@/lib/wordwise/wordwise-dict-mobil
 import { useSettingsStore } from "@/stores";
 import { type ThemeColors, fontSize, fontWeight, radius, useColors } from "@/styles/theme";
 import { useSelectionTranslation } from "@readany/core/hooks/useSelectionTranslation";
+import { useWordWiseSelectionAction } from "@readany/core/hooks/useWordWiseSelectionAction";
 import {
   aiTranslate,
   deeplTranslate,
@@ -120,6 +121,13 @@ export function TranslationPanel({ text, onClose }: TranslationPanelProps) {
     loadDictionary: loadWordWiseDictionaryMobile,
     translateRemote,
   });
+  const wordWiseAction = useWordWiseSelectionAction({
+    text,
+    dictResult,
+    remoteTranslation,
+    loadDictionary: loadWordWiseDictionaryMobile,
+  });
+  const wordAdded = wordWiseAction.status === "added";
 
   const handleLangChange = useCallback(
     (lang: TranslationTargetLang) => {
@@ -279,17 +287,6 @@ export function TranslationPanel({ text, onClose }: TranslationPanelProps) {
           )}
 
           {(dictResult || remoteRequested) && <View style={s.divider} />}
-          {dictResult && !remoteRequested && (
-            <TouchableOpacity
-              accessibilityRole="button"
-              style={s.translateBtn}
-              onPress={triggerRemote}
-            >
-              <Text style={s.translateBtnText}>
-                {t("translation.translateWithProvider", { provider: providerName })}
-              </Text>
-            </TouchableOpacity>
-          )}
           {remoteRequested && (
             <>
               <Text style={s.sectionLabel}>{t("translation.translation", "译文")}</Text>
@@ -309,6 +306,34 @@ export function TranslationPanel({ text, onClose }: TranslationPanelProps) {
                 <Text style={s.translationText}>{remoteTranslation}</Text>
               ) : null}
             </>
+          )}
+          {((dictResult && !remoteRequested) || wordWiseAction.status !== "hidden") && (
+            <View style={s.actions}>
+              {dictResult && !remoteRequested && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  style={s.translateBtn}
+                  onPress={triggerRemote}
+                >
+                  <Text style={s.translateBtnText}>
+                    {t("translation.translateWithProvider", { provider: providerName })}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {wordWiseAction.status !== "hidden" && (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: wordAdded }}
+                  style={[s.translateBtn, wordAdded && s.wordAdded]}
+                  onPress={wordWiseAction.toggle}
+                >
+                  <Text style={s.translateBtnText}>
+                    {wordAdded ? "✓ " : "+ "}
+                    {t(wordAdded ? "reader.wordwise.addedToHints" : "reader.wordwise.addToHints")}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
           )}
         </View>
       </ScrollView>
@@ -482,8 +507,10 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.border,
       marginVertical: 16,
     },
+    actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, minHeight: 44, marginTop: 8 },
     translateBtn: {
       alignSelf: "flex-start",
+      maxWidth: "100%",
       minHeight: 44,
       justifyContent: "center",
       paddingHorizontal: 12,
@@ -491,6 +518,7 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
       borderRadius: radius.lg,
     },
+    wordAdded: { borderColor: colors.primary, backgroundColor: colors.muted },
     translateBtnText: { fontSize: fontSize.sm, color: colors.primary },
     loadingWrap: {
       flexDirection: "row",

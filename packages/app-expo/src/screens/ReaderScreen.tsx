@@ -58,7 +58,7 @@ import type { HighlightColor, ReadSettings, TOCItem } from "@readany/core/types"
 import type { CitationPart } from "@readany/core/types/message";
 import { eventBus } from "@readany/core/utils/event-bus";
 import { throttle } from "@readany/core/utils/throttle";
-import type { WordWiseTap } from "@readany/core/wordwise/dictionary";
+import { type WordWiseTap, isCustomOnlyWordWiseTap } from "@readany/core/wordwise/dictionary";
 import type { WordWiseChapter } from "@readany/core/wordwise/reader";
 import { useWordWiseAI } from "@readany/core/wordwise/use-wordwise-ai";
 import { Asset } from "expo-asset";
@@ -258,6 +258,7 @@ export function ReaderScreen({ route, navigation }: Props) {
   const wordWiseEnabled = useWordWiseStore((state) => state.bookWordWiseEnabled[bookId] === true);
   const hintLevel = useWordWiseStore((state) => state.hintLevel);
   const knownWords = useWordWiseStore((state) => state.knownWords);
+  const customWords = useWordWiseStore((state) => state.customWords);
   const aiRefineEnabled = useWordWiseStore((state) => state.aiRefineEnabled);
   const activeWordWiseSection = useRef<number | undefined>(undefined);
   const applyWordWise = useRef<(chapter: WordWiseChapter, glosses: Record<string, string>) => void>(
@@ -1054,6 +1055,7 @@ export function ReaderScreen({ route, navigation }: Props) {
           dictionaryUrl,
           hintLevel,
           knownWords,
+          customWords,
           aiRefineEnabled,
         });
     };
@@ -1065,6 +1067,7 @@ export function ReaderScreen({ route, navigation }: Props) {
     aiRefineEnabled,
     bookId,
     configureWordWise,
+    customWords,
     fontServerUrl,
     hintLevel,
     knownWords,
@@ -2335,7 +2338,9 @@ export function ReaderScreen({ route, navigation }: Props) {
           tap={wordWiseTap}
           onClose={() => setWordWiseTap(null)}
           onKnown={() => {
-            useWordWiseStore.getState().markWordKnown(wordWiseTap.lemma);
+            const { removeCustomWord, markWordKnown } = useWordWiseStore.getState();
+            if (isCustomOnlyWordWiseTap(wordWiseTap)) removeCustomWord(wordWiseTap.lemma);
+            else markWordKnown(wordWiseTap.lemma);
             setWordWiseTap(null);
           }}
           onAskAI={() => {

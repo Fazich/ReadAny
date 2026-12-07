@@ -1,6 +1,6 @@
 import { useWordWiseStore } from "@readany/core/stores/wordwise-store";
 import type { WordWiseAIStatus } from "@readany/core/wordwise/ai";
-import type { WordWiseTap } from "@readany/core/wordwise/dictionary";
+import { type WordWiseTap, isCustomOnlyWordWiseTap } from "@readany/core/wordwise/dictionary";
 import { WordWiseCardPopover } from "./WordWiseCardPopover";
 import { ChatPanel } from "@/components/chat/ChatPanel";
 /**
@@ -3041,7 +3041,9 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
               tap={wordWiseTap}
               onClose={() => setWordWiseTap(null)}
               onKnown={() => {
-                useWordWiseStore.getState().markWordKnown(wordWiseTap.lemma);
+                const { removeCustomWord, markWordKnown } = useWordWiseStore.getState();
+                if (isCustomOnlyWordWiseTap(wordWiseTap)) removeCustomWord(wordWiseTap.lemma);
+                else markWordKnown(wordWiseTap.lemma);
                 setWordWiseTap(null);
               }}
               onAskAI={() => {
