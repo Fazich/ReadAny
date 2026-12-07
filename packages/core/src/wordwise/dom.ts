@@ -1,9 +1,11 @@
 import {
+  type WordWiseCustomWord,
   type WordWiseDictionary,
   type WordWiseLevel,
   type WordWiseOccurrence,
   type WordWiseTap,
   lookupWordWise,
+  lookupWordWiseCustom,
 } from "./dictionary";
 
 const RUBY = ".readany-wordwise";
@@ -12,11 +14,15 @@ const BLOCK =
   "p, li, dd, dt, blockquote, div, section, article, main, h1, h2, h3, h4, h5, h6, figcaption, td, th, body";
 const IGNORE =
   "ruby, rt, rp, script, style, pre, code, kbd, samp, svg, math, textarea, .readany-translation, .readany-wordwise, .readany-wordwise-rt, [hidden]";
-const WORDS = /[A-Za-z]+(?:['’\u00ad][A-Za-z]+)*/g;
+const WORDS = /[\p{Script=Latin}\p{M}]+(?:['’‘\u00ad][\p{Script=Latin}\p{M}]+)*/gu;
+const HYPHENATED_WORDS =
+  /[\p{Script=Latin}\p{M}]+(?:['’‘\u00ad‐‑﹣－-][\p{Script=Latin}\p{M}]+)*/gu;
+const HYPHEN = /[‐‑﹣－-]/u;
 const XHTML = "http://www.w3.org/1999/xhtml";
+type TapMetadata = Pick<WordWiseTap, "level" | "phonetic" | "detail" | "isCustom">;
 const states = new WeakMap<
   Document,
-  { occurrences: Map<string, WordWiseOccurrence>; cleanup: () => void }
+  { occurrences: Map<string, WordWiseOccurrence & TapMetadata>; cleanup: () => void }
 >();
 const scheduled = new WeakSet<Document>();
 
@@ -101,11 +107,16 @@ export function injectWordWise(
   level: WordWiseLevel,
   knownWords: Iterable<string>,
   lineHeight?: number,
+  customWords?: Record<string, WordWiseCustomWord>,
 ) {
   removeWordWise(doc);
   if (!doc.body) return [];
   const known = new Set(knownWords);
   const occurrences: WordWiseOccurrence[] = [];
+  const tapOccurrences = new Map<string, WordWiseOccurrence & TapMetadata>();
+  const customKeys = Object.keys(customWords ?? {});
+  const activeCustomWords = customKeys.length ? customWords : undefined;
+  const wordPattern = customKeys.some((key) => key.includes("-")) ? HYPHENATED_WORDS : WORDS;
   const blocks = new Map<Element, Text[]>();
   const walker = doc.createTreeWalker(doc.body, 4);
   for (let next = walker.nextNode(); next; next = walker.nextNode()) {
@@ -119,41 +130,57 @@ export function injectWordWise(
   for (const [block, nodes] of blocks) {
     const source = nodes.map((node) => node.data).join("");
     const allCapsHeading =
-      /^H[1-6]$/i.test(block.tagName) && /[A-Z]/.test(source) && !/[a-z]/.test(source);
+      /^H[1-6]$/i.test(block.tagName) && /\p{Lu}/u.test(source) && !/\p{Ll}/u.test(source);
     const sentences = Array.from(source.matchAll(/[^.!?]+(?:[.!?]+|$)/g));
     let sentenceIndex = 0;
     let offset = 0;
     for (const node of nodes) {
       const fragment = doc.createDocumentFragment();
       let cursor = 0;
-      for (const match of node.data.matchAll(WORDS)) {
-        const word = match[0];
-        const at = match.index ?? 0;
+      const annotate = (word: string, at: number) => {
         const absolute = offset + at;
+        const end = absolute + word.length;
         if (
-          /[A-Za-z]/.test(source[absolute - 1] ?? "") ||
-          /[A-Za-z]/.test(source[absolute + word.length] ?? "")
+          /[\p{Script=Latin}\p{M}]$/u.test(source.slice(Math.max(0, absolute - 2), absolute)) ||
+          /^[\p{Script=Latin}\p{M}]/u.test(source.slice(end, end + 2))
         )
-          continue;
+          return false;
         while (
           sentenceIndex + 1 < sentences.length &&
           (sentences[sentenceIndex + 1].index ?? 0) <= absolute
         )
           sentenceIndex++;
         const sentence = sentences[sentenceIndex];
-        const before = source.slice(sentence?.index ?? 0, absolute);
-        const found = lookupWordWise(dictionary, word);
-        if (!found || found.entry[1] > level || known.has(found.lemma)) continue;
-        if (!allCapsHeading && /^[A-Z][a-z]/.test(word) && /[A-Za-z]/.test(before)) continue;
+        const custom =
+          activeCustomWords && lookupWordWiseCustom(dictionary, word, activeCustomWords);
+        if (!custom && HYPHEN.test(word)) return false;
+        let found: { lemma: string; gloss: string } & TapMetadata;
+        if (custom) {
+          found = custom;
+        } else {
+          const offline = lookupWordWise(dictionary, word);
+          if (!offline || offline.entry[1] > level || known.has(offline.lemma)) return false;
+          const before = source.slice(sentence?.index ?? 0, absolute);
+          if (
+            !allCapsHeading &&
+            /^\p{Lu}\p{M}*\p{Ll}/u.test(word) &&
+            /\p{Script=Latin}/u.test(before)
+          )
+            return false;
+          const [gloss, entryLevel, phonetic, detail] = offline.entry;
+          found = { lemma: offline.lemma, gloss, level: entryLevel, phonetic, detail };
+        }
         const id = String(occurrences.length);
-        const [gloss] = found.entry;
-        occurrences.push({
+        const item: WordWiseOccurrence = {
           id,
           word,
           lemma: found.lemma,
-          gloss,
+          gloss: found.gloss,
           sentence: (sentence?.[0] ?? source).trim(),
-        });
+          ...(custom && { isCustom: true }),
+        };
+        occurrences.push(item);
+        tapOccurrences.set(id, { ...item, ...found });
         const ruby = doc.createElementNS(XHTML, "span");
         ruby.setAttribute("class", "readany-wordwise");
         ruby.setAttribute("data-ww-lemma", found.lemma);
@@ -162,11 +189,19 @@ export function injectWordWise(
         const rt = doc.createElementNS(XHTML, "span");
         rt.setAttribute("class", "readany-wordwise-rt");
         rt.setAttribute("aria-hidden", "true");
-        rt.setAttribute("data-ww-gloss", gloss);
+        rt.setAttribute("data-ww-gloss", item.gloss);
         if (at > cursor) fragment.append(node.data.slice(cursor, at));
         fragment.append(ruby);
         ruby.append(word, rt);
         cursor = at + word.length;
+        return true;
+      };
+      for (const match of node.data.matchAll(wordPattern)) {
+        const [word] = match;
+        const at = match.index ?? 0;
+        if (!annotate(word, at) && HYPHEN.test(word)) {
+          for (const part of word.matchAll(WORDS)) annotate(part[0], at + (part.index ?? 0));
+        }
       }
       offset += node.data.length;
       if (cursor) {
@@ -185,7 +220,7 @@ export function injectWordWise(
     doc.defaultView?.addEventListener("resize", resize);
     doc.fonts?.addEventListener("loadingdone", resize);
     states.set(doc, {
-      occurrences: new Map(occurrences.map((item) => [item.id, item])),
+      occurrences: tapOccurrences,
       cleanup: () => {
         doc.defaultView?.removeEventListener("resize", resize);
         doc.fonts?.removeEventListener("loadingdone", resize);
@@ -224,17 +259,16 @@ export function removeWordWise(doc: Document) {
 }
 
 export function updateWordWiseGlosses(doc: Document, glosses: Record<string, string>) {
+  const occurrences = states.get(doc)?.occurrences;
   for (const ruby of Array.from(doc.querySelectorAll<HTMLElement>(RUBY))) {
     const id = ruby.dataset.wwOcc;
     if (id === undefined || !Object.prototype.hasOwnProperty.call(glosses, id)) continue;
+    const item = occurrences?.get(id);
+    if (item?.isCustom) continue;
     if (glosses[id]) ruby.dataset.wwAi = glosses[id];
     else delete ruby.dataset.wwAi;
     const rt = ruby.querySelector(".readany-wordwise-rt");
-    if (rt)
-      rt.setAttribute(
-        "data-ww-gloss",
-        glosses[id] || states.get(doc)?.occurrences.get(id)?.gloss || "",
-      );
+    if (rt) rt.setAttribute("data-ww-gloss", glosses[id] || item?.gloss || "");
   }
   scheduleWordWiseLayout(doc);
 }
@@ -242,7 +276,7 @@ export function updateWordWiseGlosses(doc: Document, glosses: Record<string, str
 export function getWordWiseTap(
   doc: Document,
   target: EventTarget | null,
-  dictionary: WordWiseDictionary,
+  _dictionary: WordWiseDictionary,
 ): WordWiseTap | undefined {
   const node = target as Node | null;
   const element = node?.nodeType === 1 ? (node as Element) : (node?.parentElement ?? null);
@@ -254,9 +288,8 @@ export function getWordWiseTap(
   )
     return;
   const item = states.get(doc)?.occurrences.get(ruby.dataset.wwOcc ?? "");
-  const entry = item && dictionary.w[item.lemma];
-  if (!item || !entry) return;
-  const { word, lemma, gloss, sentence } = item;
+  if (!item) return;
+  const { word, lemma, gloss, sentence, level, phonetic, detail, isCustom } = item;
   const { x, y, width, height } =
     Array.from(ruby.getClientRects()).find((rect) => rect.width > 0) ??
     ruby.getBoundingClientRect();
@@ -266,9 +299,10 @@ export function getWordWiseTap(
     gloss,
     sentence,
     aiGloss: ruby.dataset.wwAi,
-    level: entry[1],
-    phonetic: entry[2],
-    detail: entry[3],
+    level,
+    phonetic,
+    detail,
+    ...(isCustom && { isCustom }),
     rect: { x, y, width, height },
   };
 }

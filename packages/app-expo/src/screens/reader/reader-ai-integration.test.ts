@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
+import {
+  type WordWiseCustomWord,
+  isCustomOnlyWordWiseTap,
+} from "@readany/core/wordwise/dictionary";
 import { transformSync } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -176,6 +180,17 @@ function setup() {
   let bridgeCallbacks: BridgeCallbacks = {};
   const volumePaging = vi.fn();
   const scheduleWordWiseAI = vi.fn();
+  const wordWiseStore = {
+    bookWordWiseEnabled: {} as Record<string, boolean>,
+    hintLevel: 3,
+    aiRefineEnabled: false,
+    knownWords: [],
+    customWords: {} as Record<string, WordWiseCustomWord>,
+    markWordKnown: vi.fn(),
+    addCustomWord: vi.fn(),
+    removeCustomWord: vi.fn(),
+    clearCustomWords: vi.fn(),
+  };
   const native = {
     View: "View",
     Text: "Text",
@@ -294,16 +309,11 @@ function setup() {
     "@readany/core/stores/ruby-store": { useRubyStore: createStore({ getBookRuby: () => null }) },
     "@readany/core/stores/sync-store": { useSyncStore: createStore({}) },
     "@readany/core/stores/wordwise-store": {
-      useWordWiseStore: createStore({
-        bookWordWiseEnabled: {},
-        hintLevel: 3,
-        aiRefineEnabled: false,
-        knownWords: [],
-        markWordKnown: vi.fn(),
-      }),
+      useWordWiseStore: createStore(wordWiseStore),
     },
     "@readany/core/utils/event-bus": { eventBus: { on: () => vi.fn() } },
     "@readany/core/utils/throttle": { throttle: (callback: unknown) => callback },
+    "@readany/core/wordwise/dictionary": { isCustomOnlyWordWiseTap },
     "@readany/core/wordwise/use-wordwise-ai": {
       useWordWiseAI: () => ({ status: "offline", schedule: scheduleWordWiseAI }),
     },
@@ -465,6 +475,7 @@ function setup() {
     keyboard,
     focus,
     volumePaging,
+    wordWiseStore,
     ReaderAuxiliaryPane,
     dispose: scheduler.dispose,
   };
@@ -484,6 +495,50 @@ afterEach(() => {
 });
 
 describe("Reader AI 真实组件集成", () => {
+  it("syncs custom words to the active reader and routes card removal by level", async () => {
+    const host = setup();
+    const { wordWiseStore, bridge } = host;
+    wordWiseStore.bookWordWiseEnabled = { "current-book": true };
+    await host.mount();
+    host.emit("onWordWiseLayout", "current-book", false);
+    host.render();
+    await vi.waitFor(() =>
+      expect(bridge.configureWordWise).toHaveBeenLastCalledWith(
+        "current-book",
+        expect.objectContaining({ enabled: true, customWords: {} }),
+      ),
+    );
+
+    const customWord = { lemma: "café", gloss: "咖啡馆", detail: "一家咖啡馆", addedAt: 1 };
+    wordWiseStore.customWords = { café: customWord };
+    host.render();
+    await vi.waitFor(() =>
+      expect(bridge.configureWordWise).toHaveBeenLastCalledWith(
+        "current-book",
+        expect.objectContaining({ customWords: { café: customWord } }),
+      ),
+    );
+
+    const tap = {
+      ...customWord,
+      isCustom: true,
+      word: "café",
+      phonetic: "",
+      sentence: "They visited a café.",
+      rect: { x: 0, y: 0, width: 20, height: 12 },
+    };
+    host.emit("onWordWiseTap", tap);
+    invoke(host.one(host.render(), "WordWiseCardModal"), "onKnown");
+    expect(host.nodes(host.render(), "WordWiseCardModal")).toHaveLength(0);
+    expect(wordWiseStore.removeCustomWord).toHaveBeenCalledExactlyOnceWith("café");
+    expect(wordWiseStore.markWordKnown).not.toHaveBeenCalled();
+
+    host.emit("onWordWiseTap", { ...tap, lemma: "detective", word: "detective", level: 4 });
+    invoke(host.one(host.render(), "WordWiseCardModal"), "onKnown");
+    expect(wordWiseStore.markWordKnown).toHaveBeenCalledExactlyOnceWith("detective");
+    expect(wordWiseStore.removeCustomWord).toHaveBeenCalledTimes(1);
+  });
+
   it("1000×800 窗口弹出键盘仍保持分栏和组件身份", async () => {
     const host = setup();
     await host.mount();

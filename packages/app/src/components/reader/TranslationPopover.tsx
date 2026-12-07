@@ -5,6 +5,7 @@ import { useTranslator } from "@/hooks/useTranslator";
  */
 import { useSettingsStore } from "@/stores/settings-store";
 import { useSelectionTranslation } from "@readany/core/hooks/useSelectionTranslation";
+import { useWordWiseSelectionAction } from "@readany/core/hooks/useWordWiseSelectionAction";
 import {
   TRANSLATOR_LANGS,
   TRANSLATOR_PROVIDERS,
@@ -60,6 +61,12 @@ export function TranslationPopover({ text, position, onClose }: TranslationPopov
     remoteTranslation,
     triggerRemote,
   } = useSelectionTranslation({ text, targetLang, loadDictionary, translateRemote });
+  const wordWiseAction = useWordWiseSelectionAction({
+    text,
+    dictResult,
+    remoteTranslation,
+    loadDictionary,
+  });
 
   useLayoutEffect(() => {
     // The translator captures the provider from the latest committed store snapshot.
@@ -103,6 +110,7 @@ export function TranslationPopover({ text, position, onClose }: TranslationPopov
     remoteLoading,
     remoteError,
     remoteTranslation,
+    wordWiseAction.status,
   ]);
 
   // Update position on resize
@@ -356,7 +364,22 @@ export function TranslationPopover({ text, position, onClose }: TranslationPopov
           )}
 
           {copyText && (
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              {wordWiseAction.status !== "hidden" && (
+                <button
+                  type="button"
+                  aria-pressed={wordWiseAction.status === "added"}
+                  onClick={wordWiseAction.toggle}
+                  className="mr-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-primary hover:bg-muted aria-pressed:bg-primary/10"
+                >
+                  <span aria-hidden="true">{wordWiseAction.status === "added" ? "✓" : "+"}</span>
+                  {t(
+                    wordWiseAction.status === "added"
+                      ? "reader.wordwise.addedToHints"
+                      : "reader.wordwise.addToHints",
+                  )}
+                </button>
+              )}
               {remoteTranslation && (
                 <span className="max-w-28 truncate text-[10px] text-muted-foreground">
                   {providerName}

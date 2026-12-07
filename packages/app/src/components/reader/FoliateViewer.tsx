@@ -955,6 +955,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     );
     const hintLevel = useWordWiseStore((state) => state.hintLevel);
     const knownWords = useWordWiseStore((state) => state.knownWords);
+    const customWords = useWordWiseStore((state) => state.customWords);
     const aiRefineEnabled = useWordWiseStore((state) => state.aiRefineEnabled);
     useEffect(() => {
       if (isFixedLayout) return;
@@ -973,10 +974,19 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         enabled: wordWiseEnabled,
         hintLevel,
         knownWords,
+        customWords,
         aiRefineEnabled,
         dictionaryUrl: `${import.meta.env.BASE_URL}dicts/wordwise-en-zh.bin`,
       });
-    }, [bookKey, isFixedLayout, wordWiseEnabled, hintLevel, knownWords, aiRefineEnabled]);
+    }, [
+      bookKey,
+      isFixedLayout,
+      wordWiseEnabled,
+      hintLevel,
+      knownWords,
+      customWords,
+      aiRefineEnabled,
+    ]);
     useEffect(
       () => wordWise.current?.setLineHeight(viewSettings.lineHeight),
       [bookKey, isFixedLayout, viewSettings.lineHeight],

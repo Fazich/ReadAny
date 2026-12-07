@@ -3,7 +3,7 @@ import { ok } from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,12 +15,18 @@ import * as wordWiseAI from "../ai";
 import { parseWordWiseAIJSON, refineWordWiseChapter } from "../ai";
 import { WordWiseCache } from "../cache";
 import {
+  type WordWiseCustomWord,
   type WordWiseDictionary,
   type WordWiseLevel,
   canUseWordWiseDictionary,
+  extractCustomWord,
   extractLookupWord,
+  formatCustomWordWiseGloss,
   lookupSelectionWord,
   lookupWordWise,
+  lookupWordWiseCustom,
+  normalizeWordKey,
+  resolveWordWiseLemma,
 } from "../dictionary";
 import {
   getWordWiseTap,
@@ -45,6 +51,17 @@ const dictionary: WordWiseDictionary = {
   },
   i: { pursued: "pursue", pursuing: "pursue", tormented: "torment", detectives: "detective" },
 };
+const customDictionary: WordWiseDictionary = {
+  ...dictionary,
+  w: { ...dictionary.w, conscious: ["有意识的", 4, "ˈkɒnʃəs", "adj. 有意识的"] },
+  b: { community: ["社区", "kəˈmjuːnəti", "n. 社区"] },
+  bi: { communities: "community" },
+};
+
+function customWord(lemma: string, gloss: string, detail?: string): WordWiseCustomWord {
+  return { lemma, gloss, ...(detail && { detail }), addedAt: 1 };
+}
+
 const makeDoc = (body: string) =>
   new DOMParser().parseFromString(
     `<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>${body}</body></html>`,
@@ -70,6 +87,195 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+describe("custom Word Wise lookup", () => {
+  it.each([
+    ["“café,”", "café"],
+    ["cafe\u0301", "café"],
+    ["L\u2019ÉTÉ", "l'été"],
+    ["SELF\u2011CONSCIOUS", "self-conscious"],
+    ["co\u00adoperate", "cooperate"],
+    ["q\u0301", "q\u0301"],
+    ["two words", null],
+    ["'word1'", null],
+    ["слово", null],
+  ])("extracts a single Latin word from %j", (text, expected) => {
+    expect(extractCustomWord(text)).toBe(expected);
+    expect(extractLookupWord("café")).toBeNull();
+  });
+
+  it("trims surrounding dashes but rejects dashes inside a selection", () => {
+    expect(extractCustomWord("wait—no")).toBeNull();
+    expect(extractLookupWord("wait—no")).toBeNull();
+    expect(extractCustomWord("—café—")).toBe("café");
+  });
+
+  it("normalizes saved keys and resolves graded, base, and unknown words", () => {
+    expect(normalizeWordKey(" \u2018CAFE\u0301\u00ad\u2019 ")).toBe("'café'");
+    expect(resolveWordWiseLemma(customDictionary, "PURSUED")).toBe("pursue");
+    expect(resolveWordWiseLemma(customDictionary, "communities")).toBe("community");
+    expect(resolveWordWiseLemma(customDictionary, "communities’s")).toBe("community");
+    expect(resolveWordWiseLemma(customDictionary, "Cafe\u0301")).toBe("café");
+  });
+
+  it.each([
+    [" \n 简短释义？！\n完整解释", "简短释义"],
+    ["a short gloss", "a short gloss"],
+    ["短释义；后面还有一段用来说明这个词的完整详细释义。", "短释义"],
+    ["123456789012345678", "123456789012345678"],
+    ["1234567890123456789", "12345678901234567…"],
+    ["   ", ""],
+  ])("formats the short gloss from %j", (raw, expected) => {
+    expect(formatCustomWordWiseGloss(raw)).toBe(expected);
+  });
+
+  it("fills offline metadata while preserving the custom gloss and detail", () => {
+    const words = {
+      pursue: customWord("pursue", "追逐"),
+      community: customWord("community", "社群", "用户保存的详释"),
+    };
+    expect(lookupWordWiseCustom(customDictionary, "Pursued", words)).toEqual({
+      lemma: "pursue",
+      gloss: "追逐",
+      level: 3,
+      phonetic: "pəˈsjuː",
+      detail: "vt. 追赶，追求\nvi. 继续",
+      isCustom: true,
+    });
+    expect(lookupWordWiseCustom(customDictionary, "communities", words)).toEqual({
+      lemma: "community",
+      gloss: "社群",
+      level: undefined,
+      phonetic: "kəˈmjuːnəti",
+      detail: "用户保存的详释",
+      isCustom: true,
+    });
+    expect(
+      lookupWordWiseCustom(customDictionary, "communities", {
+        communitie: customWord("communitie", "其他"),
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["HORCRUXES", "horcrux"],
+    ["horcrux’s", "horcrux"],
+    ["florbs", "florb"],
+    ["florbed", "florb"],
+    ["florbbing", "florb"],
+    ["blimies", "blimy"],
+    ["zorbed", "zorbe"],
+    ["well‑known", "well-known"],
+    ["CAFE\u0301", "café"],
+  ])("matches %s to a saved dictionary miss", (word, lemma) => {
+    expect(
+      lookupWordWiseCustom(customDictionary, word, { [lemma]: customWord(lemma, "自定义") }),
+    ).toMatchObject({ lemma, gloss: "自定义", isCustom: true });
+  });
+
+  it("uses own keys even when a word is a property of Object.prototype", () => {
+    expect(lookupWordWiseCustom(customDictionary, "constructor", {})).toBeUndefined();
+    expect(
+      lookupWordWiseCustom(customDictionary, "constructor", {
+        constructor: customWord("constructor", "构造器"),
+      }),
+    ).toMatchObject({ lemma: "constructor", gloss: "构造器" });
+  });
+});
+
+it("injects custom words across case and level, exposes tap metadata, and preserves NFC/NFD CFIs", () => {
+  const text =
+    "A Detective and communities met at the Café and cafe\u0301. Remain self-aware and self-conscious.";
+  const doc = makeDoc(`<p>${text}</p>`);
+  const original = required(doc.querySelector("p")?.firstChild);
+  const cafeStart = text.indexOf("Café");
+  const cafeEnd = text.indexOf("cafe\u0301") + "cafe\u0301".length;
+  const range = doc.createRange();
+  range.setStart(original, cafeStart);
+  range.setEnd(original, cafeEnd);
+  const cfi = cfiFrom(range);
+  const hints = injectWordWise(doc, customDictionary, 1, [], undefined, {
+    detective: customWord("detective", "侦探"),
+    community: customWord("community", "社群"),
+    café: customWord("café", "咖啡馆", "他们在咖啡馆见面。"),
+    "self-aware": customWord("self-aware", "自知"),
+  });
+  expect(hints.map(({ word }) => word)).toEqual([
+    "Detective",
+    "communities",
+    "Café",
+    "cafe\u0301",
+    "self-aware",
+  ]);
+  expect(hints.every(({ isCustom }) => isCustom)).toBe(true);
+  expect(doc.body.textContent).toBe(text);
+  const [detective, communities, cafe] = doc.querySelectorAll(".readany-wordwise");
+  expect(getWordWiseTap(doc, detective, customDictionary)).toMatchObject({
+    lemma: "detective",
+    level: 4,
+    isCustom: true,
+  });
+  expect(getWordWiseTap(doc, communities, customDictionary)).toMatchObject({
+    lemma: "community",
+    level: undefined,
+    phonetic: "kəˈmjuːnəti",
+    detail: "n. 社区",
+    isCustom: true,
+  });
+  expect(getWordWiseTap(doc, cafe, customDictionary)).toMatchObject({
+    lemma: "café",
+    level: undefined,
+    phonetic: "",
+    detail: "他们在咖啡馆见面。",
+    isCustom: true,
+  });
+  expect(originalText(locations(doc, cfi))).toBe(text.slice(cafeStart, cafeEnd));
+  expect(cfiFrom(locations(doc, cfi))).toBe(cfi);
+  const cafeText = required(cafe.firstChild);
+  const selected = doc.createRange();
+  selected.selectNodeContents(cafeText);
+  const afterInjection = cfiFrom(selected);
+  removeWordWise(doc);
+  expect(originalText(locations(doc, afterInjection))).toBe("Café");
+  expect(cfiFrom(locations(doc, afterInjection))).toBe(afterInjection);
+});
+
+it("keeps accent marks attached across text-node boundaries", () => {
+  const doc = makeDoc("<p>cafe<em>\u0301</em> and café.</p>");
+  const hints = injectWordWise(doc, dictionary, 5, [], undefined, {
+    cafe: customWord("cafe", "无重音"),
+    café: customWord("café", "咖啡馆"),
+  });
+  expect(hints.map(({ word }) => word)).toEqual(["café"]);
+});
+
+it("annotates a saved compound immediately before an unspaced em dash", () => {
+  const doc = makeDoc("<p>She was self-conscious—never at ease.</p>");
+  const hints = injectWordWise(doc, customDictionary, 1, [], undefined, {
+    "self-conscious": customWord("self-conscious", "不自在"),
+  });
+  expect(hints).toMatchObject([
+    { word: "self-conscious", lemma: "self-conscious", isCustom: true },
+  ]);
+});
+
+it.each(["about—face", "about-face"])(
+  "does not annotate %s as a built-in compound when an unrelated compound is saved",
+  (word) => {
+    const doc = makeDoc(`<p>${word}</p>`);
+    const compoundDictionary: WordWiseDictionary = {
+      ...dictionary,
+      w: { "about-face": ["转身", 4, "", ""], face: ["脸", 4, "", ""] },
+    };
+    expect(injectWordWise(doc, compoundDictionary, 5, []).map((hint) => hint.word)).toEqual([
+      "face",
+    ]);
+    const hints = injectWordWise(doc, compoundDictionary, 5, [], undefined, {
+      "self-conscious": customWord("self-conscious", "不自在"),
+    });
+    expect(hints.map((hint) => hint.word)).toEqual(["face"]);
+  },
+);
 
 it("finds the bundled samples and exchange inflections with the expected difficulty", async () => {
   const asset = await readFile(
@@ -391,6 +597,188 @@ function diskPlatform(root: string) {
     writeTextFile: (path: string, content: string) => writeFile(path, content),
   } as IPlatformService;
 }
+
+function stubCustomDictionary() {
+  const bytes = gzipSync(JSON.stringify(customDictionary));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(new Uint8Array(bytes))),
+  );
+}
+
+function rubyFor(doc: Document, lemma: string) {
+  return doc.querySelector(`.readany-wordwise[data-ww-lemma="${lemma}"]`);
+}
+
+it("reinjects changes to saved words and restores a masked hyphenated subword after removal", async () => {
+  stubCustomDictionary();
+  const doc = makeLiveDoc();
+  doc.body.innerHTML = "<p>She was self‑conscious and conscious of the café's name.</p>";
+  const mutate = vi.fn();
+  const reader = new WordWiseReader("custom-words", vi.fn(), (_doc, _index, change) => {
+    mutate();
+    return change();
+  });
+  const options: WordWiseOptions = {
+    enabled: true,
+    hintLevel: 4,
+    knownWords: [],
+    aiRefineEnabled: false,
+    dictionaryUrl: "https://example.test/custom-words.bin",
+  };
+  const surfaces = (lemma: string) =>
+    Array.from(doc.querySelectorAll(`[data-ww-lemma="${lemma}"]`), (node) => node.textContent);
+  reader.configure(options);
+  reader.load(0, doc);
+  await vi.waitFor(() => expect(surfaces("conscious")).toEqual(["conscious", "conscious"]));
+
+  const customWords = {
+    "self-conscious": customWord("self-conscious", "不自在"),
+    café: customWord("café", "咖啡馆"),
+  };
+  reader.configure({ ...options, customWords });
+  await vi.waitFor(() => expect(surfaces("self-conscious")).toEqual(["self‑conscious"]));
+  expect(surfaces("conscious")).toEqual(["conscious"]);
+  expect(surfaces("café")).toEqual(["café's"]);
+  const annotation = rubyFor(doc, "self-conscious");
+  mutate.mockClear();
+  reader.configure({ ...options, customWords: JSON.parse(JSON.stringify(customWords)) });
+  await Promise.resolve();
+  expect(mutate).not.toHaveBeenCalled();
+  expect(rubyFor(doc, "self-conscious")).toBe(annotation);
+
+  const edited = { ...customWords, "self-conscious": customWord("self-conscious", "拘谨") };
+  reader.configure({ ...options, customWords: edited });
+  await vi.waitFor(() => {
+    expect(reader.tap(doc, rubyFor(doc, "self-conscious"))?.gloss).toBe("拘谨");
+  });
+  reader.configure({ ...options, customWords: { café: customWords.café } });
+  await vi.waitFor(() => expect(surfaces("conscious")).toEqual(["conscious", "conscious"]));
+  expect(rubyFor(doc, "self-conscious")).toBeNull();
+  reader.dispose();
+});
+
+it("excludes custom words from AI requests and cached glosses", async () => {
+  stubCustomDictionary();
+  const root = await mkdtemp(join(tmpdir(), "wordwise-custom-cache-"));
+  const doc = makeLiveDoc();
+  doc.body.innerHTML = "<p>They pursue a detective.</p>";
+  const activeReady = vi.fn<(chapter: WordWiseChapter | null) => void>();
+  const reader = new WordWiseReader("custom-cache", activeReady);
+  const options: WordWiseOptions = {
+    enabled: true,
+    hintLevel: 4,
+    knownWords: [],
+    aiRefineEnabled: true,
+    dictionaryUrl: "https://example.test/custom-cache.bin",
+  };
+  const activeChapters = () => activeReady.mock.calls.flatMap(([chapter]) => chapter ?? []);
+  const signal = new AbortController().signal;
+  try {
+    const cache = new WordWiseCache(diskPlatform(root));
+    reader.configure(options);
+    reader.load(0, doc);
+    reader.relocate(0);
+    await vi.waitFor(() => expect(activeChapters()).toHaveLength(1));
+    await refineWordWiseChapter(
+      activeChapters()[0],
+      signal,
+      vi.fn(),
+      async () => ({ "0": "缓存追求", "1": "缓存侦探" }),
+      cache,
+    );
+
+    const saved = { pursue: customWord("pursue", "我的释义") };
+    reader.configure({ ...options, customWords: saved });
+    await vi.waitFor(() => expect(activeChapters()).toHaveLength(2));
+    const chapter = activeChapters()[1];
+    expect(chapter.occurrences.map(({ lemma }) => lemma)).toEqual(["detective"]);
+    const request = vi.fn();
+    await refineWordWiseChapter(
+      chapter,
+      signal,
+      (glosses) => reader.apply(chapter, glosses),
+      request,
+      cache,
+    );
+    expect(request).not.toHaveBeenCalled();
+    expect(reader.tap(doc, rubyFor(doc, "detective"))?.aiGloss).toBe("缓存侦探");
+    expect(reader.tap(doc, rubyFor(doc, "pursue"))).toMatchObject({
+      gloss: "我的释义",
+      aiGloss: undefined,
+    });
+    reader.apply(chapter, { "0": "不应覆盖" });
+    expect(
+      rubyFor(doc, "pursue")?.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss"),
+    ).toBe("我的释义");
+
+    reader.configure({ ...options, hintLevel: 1, customWords: saved });
+    await vi.waitFor(() => expect(rubyFor(doc, "detective")).toBeNull());
+    expect(activeChapters()).toHaveLength(2);
+  } finally {
+    reader.dispose();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+it("hydrates a legacy Word Wise store and persists mutually exclusive known and custom words", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wordwise-legacy-store-"));
+  try {
+    const directory = join(root, "readany-store");
+    const filename = join(directory, "wordwise-store.json");
+    await mkdir(directory);
+    await writeFile(
+      filename,
+      JSON.stringify({
+        bookWordWiseEnabled: { "first-book": true },
+        hintLevel: 5,
+        aiRefineEnabled: true,
+        knownWords: ["detective"],
+      }),
+    );
+    vi.resetModules();
+    const { setPlatformService } = await import("../../services/platform");
+    const { flushAllWrites } = await import("../../stores/persist");
+    setPlatformService(diskPlatform(root));
+    const { useWordWiseStore } = await import("../../stores/wordwise-store");
+    const state = useWordWiseStore.getState;
+    await vi.waitFor(() =>
+      expect(state()).toMatchObject({
+        _hasHydrated: true,
+        bookWordWiseEnabled: { "first-book": true },
+        hintLevel: 5,
+        aiRefineEnabled: true,
+        knownWords: ["detective"],
+        customWords: {},
+      }),
+    );
+
+    state().addCustomWord({ lemma: " DETECTIVE ", gloss: "侦探" });
+    expect(state().knownWords).toEqual([]);
+    expect(state().customWords.detective).toMatchObject({
+      gloss: "侦探",
+      addedAt: expect.any(Number),
+    });
+    state().markWordKnown("DETECTIVE");
+    expect(state().customWords).toEqual({});
+    expect(state().knownWords).toEqual(["detective"]);
+    state().addCustomWord({ lemma: "CAFE\u0301", gloss: "咖啡馆" });
+    state().addCustomWord({ lemma: "invalid", gloss: " " });
+    expect(Object.keys(state().customWords)).toEqual(["café"]);
+    state().removeCustomWord("CAFE\u0301");
+    expect(state().customWords).toEqual({});
+    state().addCustomWord({ lemma: "constructor", gloss: "构造器" });
+    state().clearCustomWords();
+    state().addCustomWord({ lemma: "café", gloss: "咖啡馆" });
+    await flushAllWrites();
+    expect(JSON.parse(await readFile(filename, "utf8"))).toMatchObject({
+      knownWords: ["detective"],
+      customWords: { café: { lemma: "café", gloss: "咖啡馆" } },
+    });
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
 
 describe("Word Wise file cache", () => {
   it("serializes out-of-order batch completions, survives reload without requests, and scopes cache clears", async () => {

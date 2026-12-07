@@ -1,4 +1,4 @@
-import { WordWiseKnownWords } from "@/components/settings/ReadSettings";
+import { WordWiseCustomWords, WordWiseKnownWords } from "@/components/settings/ReadSettings";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -21,12 +21,14 @@ export function WordWiseMenu({
     bookWordWiseEnabled,
     hintLevel,
     aiRefineEnabled,
+    customWords,
     setBookWordWise,
     setHintLevel,
     setAIRefineEnabled,
   } = useWordWiseStore();
   const [open, setOpen] = useState(false);
-  const [knownOpen, setKnownOpen] = useState(false);
+  const [wordList, setWordList] = useState<"known" | "customWords" | null>(null);
+  const customCount = Object.keys(customWords).length;
   const id = useId();
   const enabled = !isFixedLayout && bookWordWiseEnabled[bookId] === true;
   const title = t("reader.wordwise.title");
@@ -93,24 +95,37 @@ export function WordWiseMenu({
                   onCheckedChange={setAIRefineEnabled}
                 />
               </div>
-              <Button
-                variant="link"
-                className="h-auto justify-start p-0"
-                onClick={() => {
-                  setOpen(false);
-                  setKnownOpen(true);
-                }}
-              >
-                {t("reader.wordwise.known")}
-              </Button>
+              <div className="flex flex-col items-start gap-2">
+                <Button
+                  variant="link"
+                  className="h-auto p-0"
+                  onClick={() => {
+                    setOpen(false);
+                    setWordList("customWords");
+                  }}
+                >
+                  {t("reader.wordwise.customWords")}
+                  {customCount > 0 && ` (${customCount})`}
+                </Button>
+                <Button
+                  variant="link"
+                  className="h-auto p-0"
+                  onClick={() => {
+                    setOpen(false);
+                    setWordList("known");
+                  }}
+                >
+                  {t("reader.wordwise.known")}
+                </Button>
+              </div>
             </>
           )}
         </PopoverContent>
       </Popover>
-      <Dialog open={knownOpen} onOpenChange={setKnownOpen}>
+      <Dialog open={wordList !== null} onOpenChange={(open) => !open && setWordList(null)}>
         <DialogContent>
-          <DialogTitle>{t("reader.wordwise.known")}</DialogTitle>
-          <WordWiseKnownWords />
+          <DialogTitle>{t(`reader.wordwise.${wordList ?? "known"}`)}</DialogTitle>
+          {wordList === "customWords" ? <WordWiseCustomWords /> : <WordWiseKnownWords />}
         </DialogContent>
       </Dialog>
     </>
