@@ -49,3 +49,9 @@ export {
   unpinAlignedBrContainers,
 } from "./justified-text";
 export type { JustifyCapabilities } from "./justified-text";
+
+export {
+  classifyPdfCanvasIsLight,
+  classifyPdfPageIsLight,
+  syncEpubDarkModeColors,
+} from "./dark-theme-content";

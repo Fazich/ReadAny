@@ -6,6 +6,7 @@ import {
 } from "@/lib/storage/desktop-library-root";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { THEME_OPTIONS, THEME_PREFERENCES, useAppTheme } from "@/lib/theme";
 import {
   Select,
   SelectContent,
@@ -13,7 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Coffee, FolderOpen, HardDrive, Monitor, Moon, RotateCcw, Sun } from "lucide-react";
+import { FolderOpen, HardDrive, RotateCcw } from "lucide-react";
 /**
  * GeneralSettings — app-level settings
  */
@@ -21,42 +22,13 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-type ThemeMode = "light" | "dark" | "sepia" | "system";
-
-const THEME_CONFIG: Record<ThemeMode, { icon: typeof Sun; labelKey: string }> = {
-  system: { icon: Monitor, labelKey: "settings.system" },
-  light: { icon: Sun, labelKey: "settings.light" },
-  dark: { icon: Moon, labelKey: "settings.dark" },
-  sepia: { icon: Coffee, labelKey: "settings.sepia" },
-};
-
 export function GeneralSettings() {
   const { t, i18n } = useTranslation();
-  const [theme, setThemeState] = useState<ThemeMode>("dark");
+  const { preference, setPreference } = useAppTheme();
   const [currentLibraryRoot, setCurrentLibraryRoot] = useState("");
   const [defaultLibraryRoot, setDefaultLibraryRoot] = useState("");
   const [targetLibraryRoot, setTargetLibraryRoot] = useState("");
   const [migratingLibrary, setMigratingLibrary] = useState(false);
-
-  useEffect(() => {
-    const saved = localStorage.getItem("readany-theme") as ThemeMode | null;
-    if (saved && THEME_CONFIG[saved]) {
-      setThemeState(saved);
-    }
-  }, []);
-
-  // Listen for system theme changes when in "system" mode
-  useEffect(() => {
-    if (theme !== "system") return;
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-    const handler = (e: MediaQueryListEvent) => {
-      document.documentElement.setAttribute("data-theme", e.matches ? "dark" : "light");
-    };
-    // Apply immediately
-    document.documentElement.setAttribute("data-theme", mediaQuery.matches ? "dark" : "light");
-    mediaQuery.addEventListener("change", handler);
-    return () => mediaQuery.removeEventListener("change", handler);
-  }, [theme]);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,17 +54,6 @@ export function GeneralSettings() {
   const handleLanguageChange = async (lang: string) => {
     const { changeAndPersistLanguage } = await import("@readany/core/i18n");
     await changeAndPersistLanguage(lang);
-  };
-
-  const handleThemeChange = (newTheme: ThemeMode) => {
-    setThemeState(newTheme);
-    localStorage.setItem("readany-theme", newTheme);
-    if (newTheme === "system") {
-      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      document.documentElement.setAttribute("data-theme", prefersDark ? "dark" : "light");
-    } else {
-      document.documentElement.setAttribute("data-theme", newTheme);
-    }
   };
 
   const handleChooseLibraryFolder = async () => {
@@ -184,20 +145,18 @@ export function GeneralSettings() {
       {/* Theme Section */}
       <section className="rounded-lg bg-muted/60 p-4">
         <h2 className="mb-4 text-sm font-medium text-foreground">{t("settings.theme")}</h2>
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="text-sm text-foreground">{t("settings.theme")}</span>
-            <p className="mt-1 text-xs text-muted-foreground">{t("settings.themeDesc")}</p>
-          </div>
-          <div className="flex gap-2">
-            {(Object.keys(THEME_CONFIG) as ThemeMode[]).map((mode) => {
-              const config = THEME_CONFIG[mode];
-              const Icon = config.icon;
-              const isActive = theme === mode;
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">{t("settings.themeDesc")}</p>
+          <div className="flex flex-wrap gap-2">
+            {THEME_PREFERENCES.map((mode) => {
+              const Icon = THEME_OPTIONS[mode].icon;
+              const isActive = preference === mode;
               return (
                 <button
+                  type="button"
                   key={mode}
-                  onClick={() => handleThemeChange(mode)}
+                  aria-pressed={isActive}
+                  onClick={() => void setPreference(mode)}
                   className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors ${
                     isActive
                       ? "bg-primary text-primary-foreground"
@@ -205,7 +164,7 @@ export function GeneralSettings() {
                   }`}
                 >
                   <Icon className="h-4 w-4" />
-                  {t(config.labelKey)}
+                  {t(`settings.${mode}`)}
                 </button>
               );
             })}

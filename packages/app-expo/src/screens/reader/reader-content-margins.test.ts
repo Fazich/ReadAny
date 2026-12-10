@@ -11,7 +11,7 @@ const template = readFileSync(
 // 执行真实模板的竖排判断和包装层处理；几何与 CSS 级联另用真实浏览器验收。
 const source = template.slice(
   template.indexOf("    function isVerticalDoc(doc) {"),
-  template.indexOf("    function getColorLuminance(color) {"),
+  template.indexOf("    function applyDocStyles(doc) {"),
 );
 
 class Element {

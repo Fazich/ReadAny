@@ -219,7 +219,7 @@ export function LANSyncDialog({ open, onClose, mode }: LANSyncDialogProps) {
                     ? "bg-green-500"
                     : serverStatus === "error"
                       ? "bg-red-500"
-                      : "bg-gray-400"
+                      : "bg-muted-foreground/40"
                 }`}
               />
               <span className="text-sm text-muted-foreground">

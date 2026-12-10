@@ -20,17 +20,18 @@ import {
   setVectorDB,
 } from "@readany/core/rag";
 import { setPlatformService } from "@readany/core/services";
-import { setTheme as setTauriTheme } from "@tauri-apps/api/app";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { shouldSuppressNativeContextMenu } from "./lib/environment";
 import { TauriPlatformService } from "./lib/platform/tauri-platform-service";
 import { registerDesktopFallbackContentProvider } from "./lib/rag/fallback-content-provider";
 import { syncLegacyDesktopLibraryRootConfig } from "./lib/storage/desktop-library-root";
 import { TauriVectorDB } from "./lib/tauri-vector-db";
+import { initDesktopTheme } from "./lib/theme";
 import { useLibraryStore } from "./stores/library-store";
 import { flushAllWrites } from "./stores/persist";
 import { useVectorModelStore } from "./stores/vector-model-store";
 
+initDesktopTheme();
 installFeedbackLogCapture();
 
 // Suppress the WebView's native context menu in production builds; dev keeps
@@ -42,19 +43,6 @@ installFeedbackLogCapture();
 if (shouldSuppressNativeContextMenu) {
   document.addEventListener("contextmenu", (event) => event.preventDefault(), true);
 }
-
-// Keep the WebView color scheme in sync with the app theme so book CSS that
-// relies on light-dark() / @media(prefers-color-scheme) follows the app theme
-// instead of the OS scheme (e.g. sepia maps to a light scheme, so borders/text
-// in light-mode colors stay visible instead of the OS dark-mode colors).
-function syncSystemTheme() {
-  const theme = document.documentElement.getAttribute("data-theme");
-  void setTauriTheme(theme === "dark" ? "dark" : "light").catch(() => {});
-}
-new MutationObserver(syncSystemTheme).observe(document.documentElement, {
-  attributes: true,
-  attributeFilter: ["data-theme"],
-});
 
 const FEEDBACK_WORKER_FALLBACK = "https://feedback.readany.top";
 const feedbackWorkerUrl =
@@ -135,22 +123,6 @@ const desktopDataRootReady = syncLegacyDesktopLibraryRootConfig().catch(console.
 // Ensure i18n is fully initialized before rendering
 i18nReady.then(() => {
   desktopDataRootReady.catch(console.error);
-
-  // Restore saved theme from localStorage
-  const savedTheme = localStorage.getItem("readany-theme");
-  if (savedTheme === "system") {
-    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    document.documentElement.setAttribute("data-theme", prefersDark ? "dark" : "light");
-  } else if (savedTheme && ["light", "dark", "sepia"].includes(savedTheme)) {
-    document.documentElement.setAttribute("data-theme", savedTheme);
-  } else {
-    // Default to sepia theme
-    document.documentElement.setAttribute("data-theme", "sepia");
-  }
-
-  // Apply the restored theme to the WebView color scheme (observer above also
-  // keeps it in sync on any later theme switch).
-  syncSystemTheme();
 
   // Restore saved language from platform KV storage
   initI18nLanguage().catch(console.error);

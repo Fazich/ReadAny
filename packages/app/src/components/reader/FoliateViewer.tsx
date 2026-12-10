@@ -15,6 +15,11 @@ import type { BookDoc, BookFormat } from "@/lib/reader/document-loader";
 import { getDirection, isFixedLayoutBook } from "@/lib/reader/document-loader";
 import { getFontTheme } from "@/lib/reader/font-themes";
 import { registerIframeEventHandlers } from "@/lib/reader/iframe-event-handlers";
+import { type ResolvedTheme as AppTheme, getResolvedTheme, useAppTheme } from "@/lib/theme";
+import {
+  classifyPdfCanvasIsLight,
+  syncEpubDarkModeColors,
+} from "@readany/core/reader/dark-theme-content";
 import type {
   ChapterParagraph,
   ChapterTranslationResult,
@@ -47,11 +52,10 @@ import { marked } from "marked";
  */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 
-type AppTheme = "light" | "dark" | "sepia";
-
 const THEME_COLORS: Record<AppTheme, { bg: string; fg: string; link: string }> = {
   light: { bg: "#ffffff", fg: "#1a1a1a", link: "#2563eb" },
-  dark: { bg: "#121212", fg: "#f5f5f5", link: "#60a5fa" },
+  dark: { bg: "#1c1c1e", fg: "#e8e8ed", link: "#60a5fa" },
+  oled: { bg: "#000000", fg: "#e8e8ed", link: "#60a5fa" },
   sepia: { bg: "#f0e6d2", fg: "#3d2b1f", link: "#6b4c2a" },
 };
 
@@ -115,61 +119,23 @@ function syncJustifyForDoc(doc: Document, enabled: boolean) {
   preserveAlignedBrContainers(doc);
 }
 
-function getAppTheme(): AppTheme {
-  if (typeof document === "undefined") return "dark";
-  const theme = document.documentElement.getAttribute("data-theme") as AppTheme | null;
-  return theme && THEME_COLORS[theme] ? theme : "dark";
-}
-
 function getThemeColors(theme: AppTheme) {
   return THEME_COLORS[theme];
 }
 
 /** Per-theme CSS filter applied to PDF pages (fixed layout) in dark/sepia mode. */
 const PDF_THEME_FILTERS: Partial<Record<AppTheme, string>> = {
-  dark: "invert(0.93)",
+  dark: "invert(0.89)",
+  oled: "invert(1)",
   // Numerically tuned (invert->sepia->contrast->brightness) so a white PDF page
   // maps almost exactly to the sepia background #f0e6d2 (rgb 240,230,210);
   // text lands on a readable warm dark brown.
   sepia: "invert(0.245) sepia(0.286) contrast(1.328) brightness(1.005)",
 };
 
-/**
- * Decide whether a PDF page is a "light text page" that should be theme-filtered
- * (inverted / sepia-tinted) in dark/sepia mode. Photo-heavy or already-dark
- * pages are left untouched so images don't turn into negatives.
- */
-function analyzeCanvasIsLight(canvas: HTMLCanvasElement): boolean {
-  const size = 48;
-  const out = document.createElement("canvas");
-  out.width = size;
-  out.height = size;
-  const ctx = out.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return true;
-  try {
-    ctx.drawImage(canvas, 0, 0, size, size);
-    const data = ctx.getImageData(0, 0, size, size).data;
-    let light = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-      if (lum > 200) light++;
-    }
-    // A text page is predominantly light; downsampling washes thin text into
-    // gray, so only rely on how much of the page is clearly light.
-    return light / (size * size) > 0.55;
-  } catch {
-    return true;
-  }
-}
-
 /** The PDF page canvas is rendered asynchronously (pdf.js); wait until it appears. */
 function waitForPdfPageCanvas(doc: Document, timeoutMs = 5000): Promise<HTMLCanvasElement | null> {
   return new Promise((resolve) => {
-    const win = doc.defaultView ?? window;
-    const raf =
-      typeof win.requestAnimationFrame === "function"
-        ? win.requestAnimationFrame.bind(win)
-        : (cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 50);
     const start = performance.now();
     const check = () => {
       const canvas = doc.querySelector<HTMLCanvasElement>("#canvas canvas");
@@ -177,11 +143,11 @@ function waitForPdfPageCanvas(doc: Document, timeoutMs = 5000): Promise<HTMLCanv
         resolve(canvas);
         return;
       }
-      if (performance.now() - start > timeoutMs) {
+      if (!doc.defaultView?.frameElement?.isConnected || performance.now() - start > timeoutMs) {
         resolve(null);
         return;
       }
-      raf(check);
+      window.setTimeout(check, 50);
     };
     check();
   });
@@ -875,12 +841,14 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     // PDF theme-filter state: per-book per-page light decision + doc -> index mapping
     const pdfPageLightCacheRef = useRef<Map<string, Map<number, boolean>>>(new Map());
     const pdfDocIndexRef = useRef<WeakMap<Document, number>>(new WeakMap());
+    const pdfClassificationPending = useRef(new WeakSet<Document>());
     const [loading, setLoading] = useState(true);
     const [footnotePreview, setFootnotePreview] = useState<FootnotePreview | null>(null);
     const activeFootnoteKeyRef = useRef<string | null>(null);
 
     const applyPdfPageThemeFilter = useCallback(
-      async (doc: Document, index: number, theme: AppTheme) => {
+      async (doc: Document, index: number) => {
+        const theme = getResolvedTheme();
         const filter = PDF_THEME_FILTERS[theme];
         const iframe = doc.defaultView?.frameElement as HTMLIFrameElement | null;
         if (!iframe) return;
@@ -889,56 +857,38 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         iframe.style.backgroundColor = background;
         doc.documentElement.style.backgroundColor = background;
         if (doc.body) doc.body.style.backgroundColor = background;
-        if (!filter) {
-          doc.documentElement.style.setProperty("--readany-pdf-filter", "none");
-          return;
-        }
+        const setFilter = (value: string) =>
+          doc.documentElement.style.setProperty("--readany-pdf-filter", value);
+        if (!filter) return setFilter("none");
+
         let cache = pdfPageLightCacheRef.current.get(bookKey);
         if (!cache) {
           cache = new Map();
           pdfPageLightCacheRef.current.set(bookKey, cache);
         }
-        let isLight = cache.get(index);
-        if (isLight === undefined) {
+        const isLight = cache.get(index);
+        setFilter(isLight === true ? filter : "none");
+        if (isLight !== undefined || pdfClassificationPending.current.has(doc)) return;
+
+        pdfClassificationPending.current.add(doc);
+        try {
           const canvas = await waitForPdfPageCanvas(doc);
-          isLight = canvas ? analyzeCanvasIsLight(canvas) : true;
-          cache.set(index, isLight);
+          if (
+            !canvas ||
+            !iframe.isConnected ||
+            iframe.contentDocument !== doc ||
+            !getRendererContents(viewRef.current).some((content) => content.doc === doc)
+          ) {
+            return;
+          }
+          const lightPage = classifyPdfCanvasIsLight(canvas);
+          cache.set(index, lightPage);
+          setFilter((lightPage && PDF_THEME_FILTERS[getResolvedTheme()]) || "none");
+        } finally {
+          pdfClassificationPending.current.delete(doc);
         }
-        doc.documentElement.style.setProperty("--readany-pdf-filter", isLight ? filter : "none");
       },
       [bookKey],
-    );
-
-    const reapplyPdfThemeFilters = useCallback(
-      (theme: AppTheme) => {
-        const view = viewRef.current;
-        if (!view || format !== "PDF") return;
-        const filter = PDF_THEME_FILTERS[theme];
-        const cache = pdfPageLightCacheRef.current.get(bookKey);
-        const contents = view.renderer?.getContents?.() ?? [];
-        for (const content of contents) {
-          const doc = content?.doc as Document | undefined;
-          const iframe = doc?.defaultView?.frameElement as HTMLIFrameElement | null;
-          if (!doc || !iframe) continue;
-          const index = pdfDocIndexRef.current.get(doc);
-          if (index == null) continue;
-          const background = THEME_COLORS[theme].bg;
-          iframe.style.filter = "";
-          iframe.style.backgroundColor = background;
-          doc.documentElement.style.backgroundColor = background;
-          if (doc.body) doc.body.style.backgroundColor = background;
-          if (!filter) {
-            doc.documentElement.style.setProperty("--readany-pdf-filter", "none");
-            continue;
-          }
-          const isLight = cache?.get(index);
-          doc.documentElement.style.setProperty(
-            "--readany-pdf-filter",
-            isLight === false ? "none" : filter,
-          );
-        }
-      },
-      [format, bookKey],
     );
 
     const isFixedLayout = isFixedLayoutBook(format, bookDoc);
@@ -992,38 +942,26 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const [viewReady, setViewReady] = useState(false);
 
     // Track app theme for reader styling
-    const [appTheme, setAppTheme] = useState<AppTheme>(() => getAppTheme());
+    const { resolvedTheme: appTheme } = useAppTheme();
     const pendingStyleUpdateRef = useRef(false);
     const ttsHighlightStateRef = useRef<{ cfi: string | null; color: string }>({
       cfi: null,
       color: "rgba(96, 165, 250, 0.35)",
     });
 
-    // Listen for theme changes
     useEffect(() => {
-      const observer = new MutationObserver(() => {
-        const newTheme = getAppTheme();
-        setAppTheme((prev) => {
-          if (prev !== newTheme) {
-            // Theme changed, re-apply styles
-            const view = viewRef.current;
-            if (view && viewReady) {
-              applyRendererStyles(view, viewSettings, isFixedLayout, newTheme);
-              reapplyPdfThemeFilters(newTheme);
-            }
-            return newTheme;
-          }
-          return prev;
-        });
-      });
-
-      observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme"],
-      });
-
-      return () => observer.disconnect();
-    }, [viewSettings, isFixedLayout, viewReady, reapplyPdfThemeFilters]);
+      if (!viewReady || !isFixedLayout) return;
+      // Re-apply cached page decisions and classify any pages first seen in light mode.
+      for (const { doc } of getRendererContents(viewRef.current)) {
+        if (!doc?.body) continue;
+        if (format === "PDF") {
+          const index = pdfDocIndexRef.current.get(doc);
+          if (index !== undefined) void applyPdfPageThemeFilter(doc, index);
+        } else if (format === "EPUB") {
+          syncReaderOverrideStylesInDocument(doc, getChapterThemeStyles(appTheme), appTheme);
+        }
+      }
+    }, [appTheme, viewReady, isFixedLayout, format, applyPdfPageThemeFilter]);
 
     const ttsHighlightKeyRef = useRef<string | null>(null);
 
@@ -1917,13 +1855,13 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               style.id = "readany-chapter-translation-style";
               style.textContent = `
                 .readany-translation {
-                  color: #6b7280;
+                  color: var(--readany-translation-fg, #6b7280);
                   font-size: 0.9em;
                   line-height: 1.5;
                   margin-top: 4px;
                   margin-bottom: 8px;
                   padding-left: 8px;
-                  border-left: 2px solid #d1d5db;
+                  border-left: 2px solid var(--readany-translation-border, #d1d5db);
                   opacity: 0.85;
                 }
                 .readany-translation[data-hidden="true"] { display: none; }
@@ -1938,9 +1876,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                   opacity: 1;
                 }
                 [data-translate-id][data-original-hidden="true"] { display: none; }
-                @media (prefers-color-scheme: dark) {
-                  .readany-translation { color: #9ca3af; border-left-color: #4b5563; }
-                }
               `;
               doc.head.appendChild(style);
             }
@@ -2125,7 +2060,16 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         getDirection(detail.doc);
 
         // Apply theme styles to loaded document
-        applyDocumentStyles(detail.doc, viewSettings, isFixedLayout, appTheme);
+        const currentTheme = getResolvedTheme();
+        if (isFixedLayout && format === "EPUB") {
+          syncReaderOverrideStylesInDocument(
+            detail.doc,
+            getChapterThemeStyles(currentTheme),
+            currentTheme,
+          );
+        } else {
+          applyDocumentStyles(detail.doc, viewSettings, isFixedLayout, currentTheme);
+        }
         if (typeof detail.index === "number") wordWise.current?.load(detail.index, detail.doc);
 
         // Register iframe event handlers for this section
@@ -2147,7 +2091,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         // PDF: follow the app theme with per-page smart inversion (dark/sepia)
         if (format === "PDF" && detail.doc) {
           pdfDocIndexRef.current.set(detail.doc, detail.index ?? 0);
-          void applyPdfPageThemeFilter(detail.doc, detail.index ?? 0, appTheme);
+          void applyPdfPageThemeFilter(detail.doc, detail.index ?? 0);
         }
 
         // Inject ruby annotations if enabled for this book
@@ -2174,7 +2118,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         })();
       },
       [
-        appTheme,
         bookKey,
         viewSettings,
         onLoaded,
@@ -2402,7 +2345,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         // Track that this CFI has a note
         cfisWithNotes.add(annotation.value);
         // Black wavy underline to indicate note presence — no highlight color
-        draw(Overlayer.squiggly, { color: "#000000", width: 1.5, writingMode });
+        draw(Overlayer.squiggly, { color: "var(--foreground)", width: 1.5, writingMode });
         // Hover tooltip
         if (doc && range) {
           try {
@@ -3035,7 +2978,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           }
 
           // Apply renderer settings
-          applyRendererSettings(view, viewSettings, isFixedLayout, appTheme);
+          applyRendererSettings(view, viewSettings, isFixedLayout, getResolvedTheme());
 
           // IMPORTANT: Register event listeners BEFORE navigation to avoid race condition.
           // React's useFoliateEvents relies on viewReady state, but setState + re-render
@@ -3164,14 +3107,13 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     useEffect(() => {
       const view = viewRef.current;
       if (!view?.renderer) return;
-      applyRendererSettings(view, viewSettings, isFixedLayout, appTheme);
+      applyRendererSettings(view, viewSettings, isFixedLayout, getResolvedTheme());
     }, [
       viewSettings.viewMode,
       viewSettings.paginatedLayout,
       viewSettings.fixedLayoutZoom,
       viewSettings.pageMargin,
       isFixedLayout,
-      appTheme,
     ]);
 
     // Re-scale the content area when the window resizes (max-inline-size is
@@ -3319,10 +3261,10 @@ function applyDocumentStyles(
   // pin author-aligned <br> blocks BEFORE the override stylesheet (which
   // carries the justify fallback) so getComputedStyle sees the book's own CSS.
   syncJustifyForDoc(doc, settings.justifyBodyText !== false);
-  syncReaderOverrideStylesInDocument(doc, getRendererStyles(settings, theme));
+  syncReaderOverrideStylesInDocument(doc, getRendererStyles(settings, theme), theme);
 }
 
-function syncReaderOverrideStylesInDocument(doc: Document, css: string) {
+function syncReaderOverrideStylesInDocument(doc: Document, css: string, theme: AppTheme) {
   const head = doc.head || doc.documentElement;
   if (!head) return;
   let style = doc.getElementById(READER_OVERRIDE_STYLE_ID) as HTMLStyleElement | null;
@@ -3334,13 +3276,11 @@ function syncReaderOverrideStylesInDocument(doc: Document, css: string) {
   style.textContent = css;
   head.appendChild(style);
   syncWordWiseStyle(doc);
-}
-
-function syncReaderOverrideStyles(view: FoliateView, css: string) {
-  for (const content of getRendererContents(view)) {
-    const doc = content?.doc;
-    if (doc) syncReaderOverrideStylesInDocument(doc, css);
-  }
+  const { fg } = THEME_COLORS[theme];
+  syncEpubDarkModeColors(doc, {
+    isDark: theme === "dark" || theme === "oled",
+    foreground: fg,
+  });
 }
 
 function normalizeBrOnlyParagraphs(doc: Document) {
@@ -3572,12 +3512,26 @@ function applyReflowLayoutSettings(view: FoliateView, settings: ViewSettings) {
   }
 }
 
+function getChapterThemeStyles(theme: AppTheme) {
+  const isDark = theme === "dark" || theme === "oled";
+  const { bg, fg } = THEME_COLORS[theme];
+  return `
+html {
+  --theme-bg-color: ${bg};
+  --readany-translation-fg: ${isDark ? "#a1a1a8" : theme === "sepia" ? "#6a5642" : "#6b7280"};
+  --readany-translation-border: ${isDark ? "#4b5563" : theme === "sepia" ? "#c8b49a" : "#d1d5db"};
+}
+html, body {
+  background-color: ${bg} !important;
+  color: ${fg} !important;
+}
+${isDark ? "img:not([data-readany-no-dim]) { filter: brightness(0.85); }" : ""}
+`;
+}
+
 /** Generate CSS string for renderer styles */
 function getRendererStyles(settings: ViewSettings, theme: AppTheme): string {
-  const colors = getThemeColors(theme);
-  const bgColor = colors.bg;
-  const fgColor = colors.fg;
-  const linkColor = colors.link;
+  const linkColor = THEME_COLORS[theme].link;
 
   // Get font theme
   const fontTheme = getFontTheme(settings.fontTheme);
@@ -3639,9 +3593,10 @@ html body :is(pre, code, kbd, samp) {
 }
 `;
 
-  return `${settings.customFontFaceCSS ? `/* Custom font faces */\n${settings.customFontFaceCSS}\n\n` : ""}/* Font styles */
+  return `${settings.customFontFaceCSS ? `/* Custom font faces */\n${settings.customFontFaceCSS}\n\n` : ""}
+${getChapterThemeStyles(theme)}
+/* Font styles */
 html {
-  --theme-bg-color: ${bgColor};
   --readany-font-family: ${fontFamily};
   --serif-font: "${fontTheme.serif}";
   --sans-serif-font: "${fontTheme.sansSerif}";
@@ -3649,8 +3604,6 @@ html {
 }
 
 html, body {
-  background-color: ${bgColor} !important;
-  color: ${fgColor} !important;
   font-size: ${settings.fontSize}px !important;
   -webkit-text-size-adjust: none;
   text-size-adjust: none;
@@ -3697,13 +3650,6 @@ font[size="4"] { font-size: 1.2rem !important; }
 font[size="5"] { font-size: 1.5rem !important; }
 font[size="6"] { font-size: 2rem !important; }
 font[size="7"] { font-size: 3rem !important; }
-
-/* Override hardcoded black text */
-*[style*="color: rgb(0,0,0)"],
-*[style*="color: #000"],
-*[style*="color: black"] {
-  color: ${fgColor} !important;
-}
 
 /* Code blocks */
 pre {
@@ -3757,7 +3703,9 @@ function applyRendererStyles(
     if (doc) syncJustifyForDoc(doc, settings.justifyBodyText !== false);
   }
   renderer.setStyles(styles);
-  syncReaderOverrideStyles(view, styles);
+  for (const { doc } of getRendererContents(view)) {
+    if (doc) syncReaderOverrideStylesInDocument(doc, styles, theme);
+  }
 }
 
 /**

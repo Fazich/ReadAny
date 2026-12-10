@@ -341,7 +341,7 @@ export function NotebookPanel({
         {/* Empty state */}
         {bookHighlights.length === 0 && !isEditing && (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-            <img src="/note.svg" alt="" className="mb-4 h-32 w-32" />
+            <img src="/note.svg" alt="" className="mb-4 h-32 w-32 dark:invert" />
             <p className="text-sm text-muted-foreground">{t("notebook.empty")}</p>
             <p className="mt-1 text-xs text-muted-foreground/70">{t("notebook.emptyHint")}</p>
           </div>

@@ -1531,6 +1531,7 @@
       currentPageMarginPx = null;
       currentPageMarginSetting = null;
       currentBookIsPdf = isPDFBookMessage(msg);
+      lastRendererStyles = '';
       pdfPageLightCache = {};
       pdfDocIndexMap = new WeakMap();
       bookTextMetricsJobId += 1;
@@ -1776,7 +1777,7 @@
             console.log('[draw-annotation] has note:', annotation.note);
             // Draw both highlight and squiggly underline for notes
             draw(Overlayer.highlight, { color: colorMap[color] || colorMap.yellow });
-            draw(Overlayer.squiggly, { color: '#000000', width: 1.5 });
+            draw(Overlayer.squiggly, { color: 'var(--fg)', width: 1.5 });
             // Register for long-press tooltip
             if (doc && range && annotation.value) {
               registerAnnotationRange(doc, annotation.value, range);
@@ -2182,7 +2183,6 @@
           baseStyles,
           currentThemeColors.bg,
           currentThemeColors.fg,
-          currentThemeColors.primary,
         );
         // Pin author-aligned <br>-containing blocks BEFORE injecting the
         // justify stylesheet, so getComputedStyle reflects the book's own CSS.
@@ -2412,17 +2412,15 @@
       document.body.style.backgroundColor = bg;
       document.body.style.color = fg;
 
-      if (view && view.renderer && view.renderer.setStyles) {
-        if (currentBookIsPdf) {
-          view.renderer.setStyles(`
-            html, body { background-color: ${bg} !important; }
-            .textLayer span, .textLayer br { color: transparent !important; }
-          `);
-        } else {
-          const currentStyles = lastRendererStyles || '';
-          const themedStyles = injectThemeIntoStyles(currentStyles, bg, fg, primary);
-          view.renderer.setStyles(themedStyles);
-          syncReaderOverrideStylesForAllDocs(themedStyles);
+      if (currentBookIsPdf) {
+        reapplyPdfThemeFilters();
+      } else if (view?.renderer) {
+        const themedStyles = injectThemeIntoStyles(lastRendererStyles, bg, fg);
+        view.renderer.setStyles?.(themedStyles);
+        for (const { doc } of view.renderer.getContents?.() ?? []) {
+          if (!doc?.body) continue;
+          syncReaderOverrideStylesForDoc(doc, themedStyles);
+          syncChapterThemeColors(doc);
         }
       }
 
@@ -2430,7 +2428,6 @@
         view.setSearchIndicator('outline', { color: primary });
       }
 
-      reapplyPdfThemeFilters();
     }
 
     // ─── PDF theme inversion (dark/sepia) with per-page smart skip ───
@@ -2446,108 +2443,99 @@
     };
     var pdfPageLightCache = {};
     var pdfDocIndexMap = new WeakMap();
-
-    function analyzeCanvasIsLight(canvas) {
-      var size = 48;
-      var out = document.createElement('canvas');
-      out.width = size;
-      out.height = size;
-      var ctx = out.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return true;
-      try {
-        ctx.drawImage(canvas, 0, 0, size, size);
-        var data = ctx.getImageData(0, 0, size, size).data;
-        var light = 0;
-        for (var i = 0; i < data.length; i += 4) {
-          var lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-          if (lum > 200) light++;
-        }
-        // A text page is predominantly light; downsampling washes thin text
-        // into gray, so only rely on how much of the page is clearly light.
-        return light / (size * size) > 0.55;
-      } catch (e) {
-        return true;
-      }
-    }
+    const pdfClassificationPending = new WeakSet();
 
     function waitForPdfPageCanvas(doc, timeoutMs) {
       timeoutMs = timeoutMs || 5000;
       return new Promise(function (resolve) {
-        var win = doc.defaultView || window;
-        var raf = typeof win.requestAnimationFrame === 'function'
-          ? win.requestAnimationFrame.bind(win)
-          : function (cb) { setTimeout(function () { cb(performance.now()); }, 50); };
         var start = performance.now();
         var check = function () {
           var canvas = doc.querySelector('#canvas canvas');
           if (canvas && canvas.width > 0 && canvas.height > 0) { resolve(canvas); return; }
-          if (performance.now() - start > timeoutMs) { resolve(null); return; }
-          raf(check);
+          if (!doc.defaultView?.frameElement?.isConnected || performance.now() - start > timeoutMs) {
+            resolve(null);
+            return;
+          }
+          setTimeout(check, 50);
         };
         check();
       });
     }
 
-    function applyPdfPageThemeFilter(doc, index) {
-      var filter = PDF_THEME_FILTERS[currentThemeMode];
-      var iframe = doc.defaultView ? doc.defaultView.frameElement : null;
+    async function applyPdfPageThemeFilter(doc, index) {
+      const filter = PDF_THEME_FILTERS[currentThemeMode];
+      const iframe = doc.defaultView?.frameElement;
       if (!iframe) return;
       iframe.style.filter = '';
       iframe.style.backgroundColor = currentThemeColors.bg;
-      doc.documentElement.style.backgroundColor = currentThemeColors.bg;
-      if (doc.body) doc.body.style.backgroundColor = currentThemeColors.bg;
+      doc.documentElement.style.setProperty('--readany-pdf-bg', currentThemeColors.bg);
+      const setFilter = (value) => doc.documentElement.style.setProperty('--readany-pdf-filter', value);
       if (!filter) {
-        doc.documentElement.style.setProperty('--readany-pdf-filter', 'none');
+        setFilter('none');
         return;
       }
-      var isLight = pdfPageLightCache[index];
-      if (isLight === undefined) {
-        waitForPdfPageCanvas(doc).then(function (canvas) {
-          var light = canvas ? analyzeCanvasIsLight(canvas) : true;
-          pdfPageLightCache[index] = light;
-          doc.documentElement.style.setProperty('--readany-pdf-filter', light ? filter : 'none');
-        });
-        return;
+      const cache = pdfPageLightCache;
+      const isLight = cache[index];
+      setFilter(isLight === true ? filter : 'none');
+      if (isLight !== undefined || pdfClassificationPending.has(doc)) return;
+
+      pdfClassificationPending.add(doc);
+      try {
+        const canvas = await waitForPdfPageCanvas(doc);
+        if (
+          !canvas ||
+          cache !== pdfPageLightCache ||
+          !iframe.isConnected ||
+          iframe.contentDocument !== doc ||
+          !view?.renderer?.getContents?.().some((content) => content.doc === doc)
+        ) {
+          return;
+        }
+        const lightPage = window.ReadAnyDarkTheme.classifyPdfCanvasIsLight(canvas);
+        cache[index] = lightPage;
+        setFilter((lightPage && PDF_THEME_FILTERS[currentThemeMode]) || 'none');
+      } finally {
+        pdfClassificationPending.delete(doc);
       }
-      doc.documentElement.style.setProperty('--readany-pdf-filter', isLight ? filter : 'none');
     }
 
     function reapplyPdfThemeFilters() {
       if (!currentBookIsPdf) return;
-      var filter = PDF_THEME_FILTERS[currentThemeMode];
-      var contents = getRendererContents();
-      for (var i = 0; i < contents.length; i++) {
-        var doc = contents[i] && contents[i].doc;
-        var iframe = doc && doc.defaultView ? doc.defaultView.frameElement : null;
-        if (!doc || !iframe) continue;
-        var index = pdfDocIndexMap.get(doc);
-        if (index === undefined) continue;
-        iframe.style.filter = '';
-        iframe.style.backgroundColor = currentThemeColors.bg;
-        doc.documentElement.style.backgroundColor = currentThemeColors.bg;
-        if (doc.body) doc.body.style.backgroundColor = currentThemeColors.bg;
-        if (!filter) {
-          doc.documentElement.style.setProperty('--readany-pdf-filter', 'none');
-          continue;
-        }
-        var isLight = pdfPageLightCache[index];
-        doc.documentElement.style.setProperty(
-          '--readany-pdf-filter',
-          isLight === false ? 'none' : filter,
-        );
+      // Fixed-layout Foliate contents have documents but no section index.
+      for (const { doc } of view?.renderer?.getContents?.() ?? []) {
+        const index = pdfDocIndexMap.get(doc);
+        if (index !== undefined) void applyPdfPageThemeFilter(doc, index);
       }
     }
 
-    function injectThemeIntoStyles(baseStyles, bg, fg, primary) {
+    function isDarkReaderTheme() {
+      return currentThemeMode === 'dark' || currentThemeMode === 'oled';
+    }
+
+    function syncChapterThemeColors(doc) {
+      window.ReadAnyDarkTheme.syncEpubDarkModeColors(doc, {
+        isDark: isDarkReaderTheme(),
+        foreground: currentThemeColors.fg,
+      });
+    }
+
+    function injectThemeIntoStyles(baseStyles, bg, fg) {
       const cleaned = baseStyles.replace(
         /\/\* __theme_colors__ \*\/[\s\S]*?\/\* __end_theme_colors__ \*\//g,
         '',
       );
+      const isDark = isDarkReaderTheme();
+      const isSepia = currentThemeMode === 'sepia';
       const themeBlock = `/* __theme_colors__ */
+html {
+  --readany-translation-fg: ${isDark ? '#a1a1a8' : isSepia ? '#6a5642' : '#6b7280'};
+  --readany-translation-border: ${isDark ? '#4b5563' : isSepia ? '#c8b49a' : '#d1d5db'};
+}
 html, body {
   background-color: ${bg} !important;
   color: ${fg} !important;
 }
+${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
 ::selection { background: rgba(59, 130, 246, 0.3) !important; }
 /* __end_theme_colors__ */`;
       return themeBlock + '\n' + cleaned;
@@ -2712,31 +2700,6 @@ html, body {
       }
     }
 
-    function getColorLuminance(color) {
-      const match = color && color.match(/rgba?\(\s*([\d.]+)[, ]+\s*([\d.]+)[, ]+\s*([\d.]+)/i);
-      if (!match) return 1;
-      const channels = match.slice(1, 4).map((value) => Number(value) / 255);
-      return channels.reduce((sum, channel) => sum + channel, 0) / channels.length;
-    }
-
-    // EPUBs often hard-code black/dark-gray body text. In dark mode, only
-    // brighten simple text leaves with transparent backgrounds; preserve
-    // links, code, media, and nested/colorful markup authored by the book.
-    function compensateDarkText(doc, foreground, background) {
-      const darkTheme = getColorLuminance(background) < 0.35;
-      const candidates = doc.querySelectorAll('p, div, span, li, dd, dt, h1, h2, h3, h4, h5, h6, td, th, caption, figcaption, label');
-      for (const element of candidates) {
-        element.style.removeProperty('--readany-dark-text-color');
-        if (!darkTheme || /^(a|code|pre|kbd|samp)$/i.test(element.tagName)) continue;
-        if (!Array.from(element.childNodes).some((node) => node.nodeType === 3 && node.nodeValue.trim())) continue;
-        const computed = doc.defaultView.getComputedStyle(element);
-        if (computed.backgroundColor !== 'rgba(0, 0, 0, 0)' && computed.backgroundColor !== 'transparent') continue;
-        if (getColorLuminance(computed.color) >= 0.22) continue;
-        element.style.setProperty('--readany-dark-text-color', foreground);
-        element.style.setProperty('color', 'var(--readany-dark-text-color)', 'important');
-      }
-    }
-
     function applyDocStyles(doc) {
       if (currentBookIsPdf) {
         const styleId = '__readany_pdf_styles__';
@@ -2747,7 +2710,7 @@ html, body {
           doc.head.appendChild(style);
         }
         style.textContent = `
-          html, body { background-color: ${currentThemeColors.bg} !important; }
+          html, body { background-color: var(--readany-pdf-bg) !important; }
           .textLayer span, .textLayer br { color: transparent !important; }
         `;
         return;
@@ -2767,10 +2730,8 @@ html, body {
         }
       }
       const style = doc.createElement('style');
-      const { bg, fg, primary } = currentThemeColors;
       style.textContent = `
         * { -webkit-touch-callout: none !important; -webkit-user-select: text !important; user-select: text !important; }
-        html, body { background-color: ${bg} !important; color: ${fg} !important; }
         img, picture, svg, image, canvas {
           -webkit-user-drag: none !important;
           touch-action: manipulation !important;
@@ -2779,16 +2740,9 @@ html, body {
         ${verticalDoc ? getVerticalWritingCompatibilityStyles() : ''}
       `;
       doc.head.appendChild(style);
-      compensateDarkText(doc, fg, bg);
-      if (lastRendererStyles) {
-        const themedStyles = injectThemeIntoStyles(
-          lastRendererStyles,
-          currentThemeColors.bg,
-          currentThemeColors.fg,
-          currentThemeColors.primary,
-        );
-        syncReaderOverrideStylesForDoc(doc, themedStyles);
-      }
+      const { bg, fg } = currentThemeColors;
+      syncReaderOverrideStylesForDoc(doc, injectThemeIntoStyles(lastRendererStyles, bg, fg));
+      syncChapterThemeColors(doc);
       doc.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); return false; }, true);
     }
 
@@ -4898,21 +4852,18 @@ html, body {
           style.id = 'readany-chapter-translation-style';
           style.textContent = [
             '.readany-translation {',
-            '  color: #6b7280;',
+            '  color: var(--readany-translation-fg, #6b7280);',
             '  font-size: 0.9em;',
             '  line-height: 1.5;',
             '  margin-top: 4px;',
             '  margin-bottom: 8px;',
             '  padding-left: 8px;',
-            '  border-left: 2px solid #d1d5db;',
+            '  border-left: 2px solid var(--readany-translation-border, #d1d5db);',
             '  opacity: 0.85;',
             '}',
             '.readany-translation[data-hidden="true"] { display: none; }',
             '.readany-translation[data-solo="true"] { color: inherit; font-size: inherit; line-height: inherit; margin-top: 0; margin-bottom: 0.8em; padding-left: 0; border-left: none; opacity: 1; }',
             '[data-translate-id][data-original-hidden="true"] { display: none; }',
-            '@media (prefers-color-scheme: dark) {',
-            '  .readany-translation { color: #9ca3af; border-left-color: #4b5563; }',
-            '}'
           ].join('\n');
           doc.head.appendChild(style);
         }

@@ -1,6 +1,8 @@
 import { SyncButton } from "@/components/ui/SyncButton";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { THEME_OPTIONS, THEME_PREFERENCES, useAppTheme } from "@/lib/theme";
 import { toggleWindowFullscreen } from "@/lib/window-fullscreen";
 import { useAnnotationStore } from "@/stores/annotation-store";
 import { useAppStore } from "@/stores/app-store";
@@ -11,11 +13,13 @@ import { generateId } from "@readany/core/utils";
 import {
   ArrowLeft,
   Bookmark,
+  Check,
   Headphones,
   List,
   Maximize,
   MessageSquare,
   NotebookPen,
+  Palette,
   Pin,
   RotateCcw,
   Search,
@@ -24,6 +28,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ChapterTranslationMenu } from "./ChapterTranslationBar";
@@ -63,6 +68,78 @@ interface ReaderToolbarProps {
   onMouseEnter?: () => void;
   onMouseLeave?: () => void;
   getPageSnippet?: () => string;
+}
+
+function ReaderThemeSwitcher({
+  isVisible,
+  onMouseEnter,
+  onMouseLeave,
+}: Pick<ReaderToolbarProps, "isVisible" | "onMouseEnter" | "onMouseLeave">) {
+  const { t } = useTranslation();
+  const { preference, setPreference } = useAppTheme();
+  const [open, setOpen] = useState(false);
+  const popoverHoveredRef = useRef(false);
+  const onMouseLeaveRef = useRef(onMouseLeave);
+  onMouseLeaveRef.current = onMouseLeave;
+  const label = t("settings.theme");
+
+  useEffect(() => {
+    if (!isVisible) setOpen(false);
+  }, [isVisible]);
+
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      if (popoverHoveredRef.current) {
+        popoverHoveredRef.current = false;
+        onMouseLeaveRef.current?.();
+      }
+    };
+  }, [open]);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon" className="h-7 w-7" title={label} aria-label={label}>
+          <Palette className="h-3.5 w-3.5" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-44 p-1"
+        aria-label={label}
+        onMouseEnter={() => {
+          popoverHoveredRef.current = true;
+          onMouseEnter?.();
+        }}
+        onMouseLeave={() => {
+          popoverHoveredRef.current = false;
+          onMouseLeave?.();
+        }}
+      >
+        {THEME_PREFERENCES.map((mode) => (
+          <button
+            type="button"
+            key={mode}
+            aria-pressed={preference === mode}
+            className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent"
+            onClick={() => {
+              void setPreference(mode);
+              setOpen(false);
+            }}
+          >
+            <span
+              aria-hidden="true"
+              className="size-3 shrink-0 rounded-full border border-foreground/35"
+              style={{ background: THEME_OPTIONS[mode].swatch }}
+            />
+            <span className="flex-1">{t(`settings.${mode}`)}</span>
+            {preference === mode && <Check aria-hidden="true" className="size-3.5" />}
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export function ReaderToolbar({
@@ -232,6 +309,11 @@ export function ReaderToolbar({
           onToggleOriginalVisible={onToggleOriginalVisible}
           onToggleTranslationVisible={onToggleTranslationVisible}
           onReset={onChapterTranslationReset}
+        />
+        <ReaderThemeSwitcher
+          isVisible={isVisible}
+          onMouseEnter={onMouseEnter}
+          onMouseLeave={onMouseLeave}
         />
         <SyncButton iconSize={14} className="h-7 w-7" />
         {isFixedLayout && (

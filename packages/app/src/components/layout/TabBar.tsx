@@ -95,7 +95,7 @@ export function TabBar() {
   return (
     <div
       ref={headerRef}
-      className="flex h-8 shrink-0 select-none items-center border-neutral-200 bg-muted"
+      className="flex h-8 shrink-0 select-none items-center border-border bg-muted"
     >
       {/* macOS: space for native traffic lights (hidden in reader mode) */}
       <div
@@ -104,7 +104,7 @@ export function TabBar() {
       >
         <button
           type="button"
-          className="flex items-center justify-center rounded-md p-1 text-neutral-500 transition-colors hover:bg-neutral-200/60 hover:text-neutral-800"
+          className="flex items-center justify-center rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           style={NO_DRAG_STYLE}
           data-no-window-drag
           onClick={() => setActiveTab("home")}
@@ -162,7 +162,7 @@ function TabItem({
       <span className="max-w-[120px] truncate">{tab.title}</span>
       <button
         type="button"
-        className="ml-0.5 hidden h-4 w-4 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-neutral-200/80 hover:text-foreground group-hover:flex"
+        className="ml-0.5 hidden h-4 w-4 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground group-hover:flex"
         data-no-window-drag
         onClick={(e) => { e.stopPropagation(); onClose(); }}
       >

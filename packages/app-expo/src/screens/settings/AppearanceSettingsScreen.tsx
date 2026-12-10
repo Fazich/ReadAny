@@ -1,9 +1,9 @@
 import { BookOpenIcon, CheckIcon, ChevronDownIcon, MoonIcon, SunIcon } from "@/components/ui/Icon";
 import { SheetShell } from "@/components/ui/SheetShell";
-import { useTheme } from "@/styles/ThemeContext";
-import type { ThemeMode } from "@/styles/ThemeContext";
+import { type ThemePreference, useTheme } from "@/styles/ThemeContext";
 import { type ThemeColors, fontSize, fontWeight, radius, spacing } from "@/styles/theme";
 import { changeAndPersistLanguage } from "@readany/core/i18n";
+import { Monitor } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,12 +16,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { SettingsHeader } from "./SettingsHeader";
 
-const THEMES: { id: ThemeMode; labelKey: string; fallback: string; Icon: typeof SunIcon }[] = [
+const THEMES = [
+  { id: "system", labelKey: "settings.system", fallback: "System", Icon: Monitor },
   { id: "light", labelKey: "settings.light", fallback: "Light", Icon: SunIcon },
   { id: "dark", labelKey: "settings.dark", fallback: "Dark", Icon: MoonIcon },
   { id: "oled", labelKey: "settings.oled", fallback: "OLED Black", Icon: MoonIcon },
   { id: "sepia", labelKey: "settings.sepia", fallback: "Sepia", Icon: BookOpenIcon },
-];
+] satisfies { id: ThemePreference; labelKey: string; fallback: string; Icon: React.ElementType }[];
 
 const LANGUAGES = [
   { code: "zh", label: "简体中文" },
@@ -35,7 +36,7 @@ const LANGUAGES = [
 
 export default function AppearanceSettingsScreen() {
   const { t, i18n } = useTranslation();
-  const { mode, setMode, colors } = useTheme();
+  const { preference, setMode, colors } = useTheme();
   const [lang, setLang] = useState(() => i18n.language || "en");
   const [showLangPicker, setShowLangPicker] = useState(false);
 
@@ -73,10 +74,12 @@ export default function AppearanceSettingsScreen() {
             </Text>
             <View style={s.themeGrid}>
               {THEMES.map((item) => {
-                const active = mode === item.id;
+                const active = preference === item.id;
                 return (
                   <TouchableOpacity
                     key={item.id}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: active }}
                     style={[
                       s.themeCard,
                       { borderColor: colors.border, backgroundColor: colors.card },
@@ -200,7 +203,8 @@ function makeStyles(colors: ThemeColors) {
     },
     themeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
     themeCard: {
-      width: "48%",
+      flexBasis: "45%",
+      flexGrow: 1,
       alignItems: "center",
       gap: 8,
       borderRadius: radius.xl,

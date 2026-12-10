@@ -1,13 +1,20 @@
 import * as SecureStore from "expo-secure-store";
-/**
- * ThemeContext — provides light / dark / sepia theme support matching Tauri mobile.
- *
- * oklch values from globals.css are converted to hex.
- */
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import {
+  type ReactNode,
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { Appearance, useColorScheme } from "react-native";
 
-export type ThemeMode = "light" | "dark" | "sepia" | "oled";
+export const THEME_PREFERENCES = ["system", "light", "dark", "oled", "sepia"] as const;
+export type ThemePreference = (typeof THEME_PREFERENCES)[number];
+export type ResolvedThemeMode = Exclude<ThemePreference, "system">;
+export type ThemeMode = ResolvedThemeMode;
 
 export interface ThemeColors {
   background: string;
@@ -82,7 +89,7 @@ const darkColors: ThemeColors = {
   card: "#2c2c2e",
   cardForeground: "#e8e8ed",
   muted: "#333336",
-  mutedForeground: "#7c7c82",
+  mutedForeground: "#a1a1a8",
   border: "#3d3d40",
   primary: "#e0e0e6",
   primaryForeground: "#1c1c1e",
@@ -107,10 +114,14 @@ const darkColors: ThemeColors = {
   stone500: "#78716c",
 };
 
-// OLED theme — true-black canvas with the existing dark elevated surfaces.
 const oledColors: ThemeColors = {
   ...darkColors,
   background: "#000000",
+  card: "#161618",
+  muted: "#1e1e21",
+  accent: "#242428",
+  border: "#2a2a2e",
+  primaryForeground: "#000000",
 };
 
 // ── Sepia theme (from [data-theme="sepia"] in globals.css) ──
@@ -156,48 +167,79 @@ const STORAGE_KEY = "readany-theme";
 
 interface ThemeContextValue {
   mode: ThemeMode;
+  preference: ThemePreference;
   colors: ThemeColors;
-  setMode: (mode: ThemeMode) => void;
+  setMode: (mode: ThemePreference) => void;
   isDark: boolean;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  mode: "sepia",
-  colors: sepiaColors,
+  mode: "light",
+  preference: "system",
+  colors: lightColors,
   setMode: () => {},
   isDark: false,
 });
 
 export function ThemeProvider({
   children,
-  initialMode = "sepia",
+  initialMode = "system",
 }: {
   children: ReactNode;
-  initialMode?: ThemeMode;
+  initialMode?: ThemePreference;
 }) {
-  const [mode, setModeState] = useState<ThemeMode>(initialMode);
+  const needsAsyncRead = useRef(false);
+  const preferenceSelected = useRef(false);
+  const writeQueueRef = useRef(Promise.resolve());
+  const [preference, setPreference] = useState<ThemePreference>(() => {
+    try {
+      const saved = SecureStore.getItem(STORAGE_KEY);
+      return THEME_PREFERENCES.find((mode) => mode === saved) ?? initialMode;
+    } catch {
+      needsAsyncRead.current = true;
+      return initialMode;
+    }
+  });
+  const systemScheme = useColorScheme();
+  const mode = preference === "system" ? (systemScheme === "dark" ? "dark" : "light") : preference;
+  const isDark = mode === "dark" || mode === "oled";
+  const nativeScheme = preference === "system" ? null : isDark ? "dark" : "light";
 
   useEffect(() => {
-    SecureStore.getItemAsync(STORAGE_KEY).then((saved) => {
-      if (saved === "light" || saved === "dark" || saved === "sepia" || saved === "oled") {
-        setModeState(saved);
-      }
-    });
+    if (!needsAsyncRead.current) return;
+    let active = true;
+    void SecureStore.getItemAsync(STORAGE_KEY)
+      .then((saved) => {
+        const restored = THEME_PREFERENCES.find((mode) => mode === saved);
+        if (active && !preferenceSelected.current && restored) setPreference(restored);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const setMode = useCallback((m: ThemeMode) => {
-    setModeState(m);
-    SecureStore.setItemAsync(STORAGE_KEY, m);
+  useEffect(() => {
+    Appearance?.setColorScheme?.(nativeScheme);
+  }, [nativeScheme]);
+
+  const setMode = useCallback((next: ThemePreference) => {
+    preferenceSelected.current = true;
+    setPreference(next);
+    writeQueueRef.current = writeQueueRef.current
+      .then(() => SecureStore.setItemAsync(STORAGE_KEY, next))
+      .catch(() => {});
   }, []);
 
   const value: ThemeContextValue = {
     mode,
+    preference,
     colors: THEME_MAP[mode],
     setMode,
-    isDark: mode === "dark" || mode === "oled",
+    isDark,
   };
 
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  return createElement(ThemeContext.Provider, { value }, children);
 }
 
 export function useTheme(): ThemeContextValue {

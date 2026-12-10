@@ -1397,13 +1397,6 @@ export function ReaderScreen({ route, navigation }: Props) {
           },
         });
 
-        bridge.setThemeColors({
-          background: colors.background,
-          foreground: colors.foreground,
-          muted: colors.mutedForeground,
-          primary: colors.primary,
-          themeMode,
-        });
       } catch (err: any) {
         console.error("[ReaderScreen] Failed to load book:", err);
         setError(err.message || "Failed to load book file");

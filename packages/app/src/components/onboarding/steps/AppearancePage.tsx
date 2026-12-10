@@ -6,40 +6,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Coffee, Moon, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
+import { THEME_OPTIONS, THEME_PREFERENCES, useAppTheme } from "@/lib/theme";
 import { useTranslation } from "react-i18next";
-
-type ThemeMode = "light" | "dark" | "sepia";
-
-const THEME_CONFIG: Record<ThemeMode, { icon: typeof Sun; labelKey: string }> = {
-  light: { icon: Sun, labelKey: "settings.light" },
-  dark: { icon: Moon, labelKey: "settings.dark" },
-  sepia: { icon: Coffee, labelKey: "settings.sepia" },
-};
 
 import { OnboardingLayout } from "../OnboardingLayout";
 
 export function AppearancePage({ onNext, onPrev, step, totalSteps }: any) {
   const { t, i18n } = useTranslation();
-  const [theme, setThemeState] = useState<ThemeMode>("dark");
-
-  useEffect(() => {
-    const saved = localStorage.getItem("readany-theme") as ThemeMode | null;
-    if (saved && THEME_CONFIG[saved]) {
-      setThemeState(saved);
-    }
-  }, []);
+  const { preference, setPreference } = useAppTheme();
 
   const handleLanguageChange = async (lang: string) => {
     const { changeAndPersistLanguage } = await import("@readany/core/i18n");
     await changeAndPersistLanguage(lang);
-  };
-
-  const handleThemeChange = (newTheme: ThemeMode) => {
-    setThemeState(newTheme);
-    document.documentElement.setAttribute("data-theme", newTheme);
-    localStorage.setItem("readany-theme", newTheme);
   };
 
   return (
@@ -68,20 +46,21 @@ export function AppearancePage({ onNext, onPrev, step, totalSteps }: any) {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
           <div className="rounded-xl border bg-muted/30 p-4 shadow-sm">
             <h3 className="mb-3 text-xs font-medium text-foreground uppercase tracking-wide">
               {t("settings.theme", "Theme")}
             </h3>
             <div className="grid grid-cols-3 gap-2">
-              {(Object.keys(THEME_CONFIG) as ThemeMode[]).map((mode) => {
-                const config = THEME_CONFIG[mode];
-                const Icon = config.icon;
-                const isActive = theme === mode;
+              {THEME_PREFERENCES.map((mode) => {
+                const Icon = THEME_OPTIONS[mode].icon;
+                const isActive = preference === mode;
                 return (
                   <button
+                    type="button"
                     key={mode}
-                    onClick={() => handleThemeChange(mode)}
+                    aria-pressed={isActive}
+                    onClick={() => void setPreference(mode)}
                     className={`flex flex-col items-center justify-center gap-1.5 rounded-lg border py-3 transition-all duration-300 ${
                       isActive
                         ? "border-primary bg-primary/10 text-primary shadow-[0_0_15px_rgba(var(--primary),0.2)]"
@@ -89,7 +68,7 @@ export function AppearancePage({ onNext, onPrev, step, totalSteps }: any) {
                     }`}
                   >
                     <Icon className="h-5 w-5" />
-                    <span className="text-xs font-medium">{t(config.labelKey)}</span>
+                    <span className="text-xs font-medium">{t(`settings.${mode}`)}</span>
                   </button>
                 );
               })}

@@ -88,24 +88,33 @@ async function buildReader() {
 
     const bundledJS = result.outputFiles[0].text;
 
-    // Bundle the shared justified-text engine from core — the exact same
-    // implementation the desktop viewer imports — and install it on the
-    // reader's globalThis (unminified so the logic stays auditable).
-    const justifyResult = await esbuild.build({
+    // Install the core helpers shared with the desktop viewer before the
+    // reader bridge runs. Keep the helper bundle unminified for inspection.
+    const readerHelpers = await esbuild.build({
       stdin: {
         contents: `
           import { installReadAnyJustifiedText } from "${CORE_READER.replace(/\\/g, "/")}/justified-text";
+          import {
+            classifyPdfCanvasIsLight,
+            classifyPdfPageIsLight,
+            syncEpubDarkModeColors,
+          } from "${CORE_READER.replace(/\\/g, "/")}/dark-theme-content";
           installReadAnyJustifiedText(globalThis);
+          window.ReadAnyDarkTheme = {
+            classifyPdfCanvasIsLight,
+            classifyPdfPageIsLight,
+            syncEpubDarkModeColors,
+          };
         `,
         resolveDir: path.resolve(__dirname, "../../core/src/reader"),
-        sourcefile: "justified-text-entry.ts",
+        sourcefile: "reader-helpers-entry.ts",
       },
       bundle: true,
       format: "iife",
       target: "es2020",
       write: false,
     });
-    const justifiedText = justifyResult.outputFiles[0].text;
+    const helperCode = readerHelpers.outputFiles[0].text;
 
     // Read the template HTML and reader-side helper sources (never modified)
     const template = fs.readFileSync(TEMPLATE, "utf-8");
@@ -115,12 +124,12 @@ async function buildReader() {
     if (justifiedTextParts.length !== 2) {
       throw new Error("Reader template must contain exactly one justified-text marker");
     }
-    const templateWithJustifiedText = `${justifiedTextParts[0]}<script>\n${justifiedText}\n</script>${justifiedTextParts[1]}`;
+    const templateWithHelpers = `${justifiedTextParts[0]}<script>\n${helperCode}\n</script>${justifiedTextParts[1]}`;
 
     // Replace the placeholder with the bundled code
     // Use split/join instead of replace to avoid $ replacement patterns in JS bundle
     const MARKER = "<!-- __READANY_FOLIATE_BUNDLE_INSERT_POINT_7f3a9b2e__ -->";
-    const parts = templateWithJustifiedText.split(MARKER);
+    const parts = templateWithHelpers.split(MARKER);
     if (parts.length !== 2) {
       throw new Error("Reader template must contain exactly one Foliate bundle marker");
     }

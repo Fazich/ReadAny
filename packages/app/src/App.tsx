@@ -7,6 +7,7 @@ import { ContextMenu } from "@/components/layout/ContextMenu";
 import { UpdateNotification } from "@/components/layout/UpdateNotification";
 import { useAutoSync } from "@/hooks/use-sync";
 import { DesktopSyncAdapter } from "@/lib/sync/sync-adapter-desktop";
+import { useAppTheme } from "@/lib/theme";
 import { setSyncAdapter } from "@readany/core/sync";
 import { Toaster } from "sonner";
 
@@ -15,11 +16,12 @@ setSyncAdapter(new DesktopSyncAdapter());
 
 export default function App() {
   useAutoSync();
+  const { isDark } = useAppTheme();
 
   return (
     <>
       <AppLayout />
-      <Toaster position="top-center" richColors duration={2000} />
+      <Toaster position="top-center" richColors duration={2000} theme={isDark ? "dark" : "light"} />
       <UpdateNotification />
       <ContextMenu />
     </>

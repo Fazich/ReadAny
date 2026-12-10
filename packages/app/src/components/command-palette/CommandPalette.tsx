@@ -1,4 +1,5 @@
 import { type SettingsTab, useAppStore } from "@/stores/app-store";
+import { THEME_OPTIONS, THEME_PREFERENCES, applyThemePreference } from "@/lib/theme";
 import { cn } from "@readany/core/utils";
 import {
   BookOpen,
@@ -8,10 +9,8 @@ import {
   Keyboard,
   Languages,
   type LucideIcon,
-  Moon,
   Search,
   Settings,
-  Sun,
   Volume2,
 } from "lucide-react";
 /**
@@ -238,42 +237,29 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         action: () => openSettingsTab("general"),
         shortcut: "⌘,",
       },
-      {
-        id: "action.theme.light",
-        label: `${t("settings.theme")}: ${t("settings.light")}`,
-        keywords: ["theme", "light", "bright"],
-        category: "actions",
-        icon: Sun,
-        action: () => {
-          document.documentElement.setAttribute("data-theme", "light");
-          localStorage.setItem("readany-theme", "light");
-          onClose();
-        },
-      },
-      {
-        id: "action.theme.dark",
-        label: `${t("settings.theme")}: ${t("settings.dark")}`,
-        keywords: ["theme", "dark", "night"],
-        category: "actions",
-        icon: Moon,
-        action: () => {
-          document.documentElement.setAttribute("data-theme", "dark");
-          localStorage.setItem("readany-theme", "dark");
-          onClose();
-        },
-      },
-      {
-        id: "action.theme.sepia",
-        label: `${t("settings.theme")}: ${t("settings.sepia")}`,
-        keywords: ["theme", "sepia", "eye", "warm"],
-        category: "actions",
-        icon: Sun,
-        action: () => {
-          document.documentElement.setAttribute("data-theme", "sepia");
-          localStorage.setItem("readany-theme", "sepia");
-          onClose();
-        },
-      },
+      ...THEME_PREFERENCES.map(
+        (mode): CommandItem => ({
+          id: `action.theme.${mode}`,
+          label: `${t("settings.theme")}: ${t(`settings.${mode}`)}`,
+          keywords: [
+            "theme",
+            mode,
+            ...{
+              system: ["automatic"],
+              light: ["bright"],
+              dark: ["night"],
+              oled: ["black"],
+              sepia: ["eye", "warm"],
+            }[mode],
+          ],
+          category: "actions",
+          icon: THEME_OPTIONS[mode].icon,
+          action: () => {
+            void applyThemePreference(mode);
+            onClose();
+          },
+        }),
+      ),
       {
         id: "action.shortcuts",
         label: t("commandPalette.placeholder"),

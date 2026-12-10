@@ -4,7 +4,7 @@
 import { WordWiseCustomWordsRow, WordWiseSettingsRow } from "@/components/reader/WordWiseSheet";
 import { XIcon } from "@/components/ui/Icon";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
-import { useColors } from "@/styles/theme";
+import { THEME_MAP, THEME_PREFERENCES, type ThemeColors, useTheme } from "@/styles/ThemeContext";
 import { useFontStore } from "@readany/core/stores";
 import { type RubyMode, useRubyStore } from "@readany/core/stores/ruby-store";
 import type { ReadSettings } from "@readany/core/types";
@@ -40,7 +40,7 @@ export function ReaderSettingsPanel({
   onUpdateSetting,
   onRubyModeChange,
 }: Props) {
-  const colors = useColors();
+  const { colors, preference, setMode } = useTheme();
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
   const s = makeStyles(colors, layout.height);
@@ -91,6 +91,68 @@ export function ReaderSettingsPanel({
         </View>
         {/* maxHeight 约束在 sheet 上；ScrollView 在约束内可滚动（低窗口高度） */}
         <ScrollView showsVerticalScrollIndicator={false} style={s.sheetScroll}>
+          <Text style={s.settingLabel}>{t("settings.theme")}</Text>
+          <View style={{ flexDirection: "row", gap: 4, marginTop: 6, marginBottom: 12 }}>
+            {THEME_PREFERENCES.map((mode) => {
+              const active = preference === mode;
+              const label = t(`settings.${mode}`);
+              return (
+                <Pressable
+                  key={mode}
+                  onPress={() => setMode(mode)}
+                  accessibilityRole="radio"
+                  accessibilityLabel={label}
+                  accessibilityState={{ checked: active }}
+                  style={{
+                    flex: 1,
+                    alignItems: "center",
+                    gap: 4,
+                    paddingVertical: 6,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: active ? colors.primary : colors.border,
+                    backgroundColor: active ? colors.accent : colors.card,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: colors.mutedForeground,
+                      overflow: "hidden",
+                      flexDirection: "row",
+                      backgroundColor:
+                        mode === "system"
+                          ? THEME_MAP.light.background
+                          : THEME_MAP[mode].background,
+                    }}
+                  >
+                    {mode === "system" && (
+                      <View
+                        style={{
+                          marginLeft: "50%",
+                          flex: 1,
+                          backgroundColor: THEME_MAP.dark.background,
+                        }}
+                      />
+                    )}
+                  </View>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: active ? colors.foreground : colors.mutedForeground,
+                      textAlign: "center",
+                    }}
+                    numberOfLines={2}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
           {/* Font Size */}
           <View style={s.settingRow}>
             <Text style={s.settingLabel}>{t("reader.fontSize", "字号")}</Text>
@@ -458,7 +520,7 @@ function RubySettingsRow({
   onModeChange,
 }: {
   bookId: string;
-  colors: ReturnType<typeof useColors>;
+  colors: ThemeColors;
   styles: ReturnType<typeof makeStyles>;
   onModeChange?: (mode: RubyMode) => void;
 }) {

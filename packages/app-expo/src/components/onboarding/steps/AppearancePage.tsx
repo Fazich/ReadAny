@@ -1,9 +1,9 @@
 import { DarkModeSvg } from "@/components/DarkModeSvg";
-import { type ThemeMode, useTheme } from "@/styles/ThemeContext";
+import { type ThemePreference, useTheme } from "@/styles/ThemeContext";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { changeAndPersistLanguage } from "@readany/core/i18n";
-import { Coffee, Moon, Sun } from "lucide-react-native";
+import { Coffee, Monitor, Moon, Sun } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Animated, { SlideInRight } from "react-native-reanimated";
@@ -16,13 +16,18 @@ type NavProp = NativeStackNavigationProp<OnboardingStackParamList, "Appearance">
 export function AppearancePage() {
   const { t, i18n } = useTranslation();
   const navigation = useNavigation<NavProp>();
-  const { mode: currentTheme, setMode: setTheme, colors } = useTheme();
+  const { preference, setMode: setTheme, colors } = useTheme();
   const insets = useSafeAreaInsets();
 
   const handleNext = () => navigation.navigate("AI");
   const handlePrev = () => navigation.goBack();
 
-  const themes: { id: ThemeMode; name: string; icon: React.ReactNode }[] = [
+  const themes: { id: ThemePreference; name: string; icon: React.ReactNode }[] = [
+    {
+      id: "system",
+      name: t("settings.system", "System"),
+      icon: <Monitor size={24} color={colors.foreground} />,
+    },
     {
       id: "light",
       name: t("settings.light", "Light"),
@@ -86,10 +91,12 @@ export function AppearancePage() {
               </Text>
               <View style={styles.themeGrid}>
                 {themes.map((theme) => {
-                  const isActive = currentTheme === theme.id;
+                  const isActive = preference === theme.id;
                   return (
                     <Pressable
                       key={theme.id}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: isActive }}
                       style={[
                         styles.themeBtn,
                         {
@@ -227,7 +234,8 @@ const styles = StyleSheet.create({
   },
   themeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   themeBtn: {
-    width: "48%",
+    flexBasis: "45%",
+    flexGrow: 1,
     alignItems: "center",
     paddingVertical: 12,
     borderRadius: 12,
