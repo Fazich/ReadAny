@@ -162,6 +162,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       pageMargin?: number;
       paginatedLayout?: "single" | "double";
       settings?: ReaderInitialSettings;
+      wordWise?: WordWiseOptions;
     }) => {
       const msg = JSON.stringify({
         type: "openBook",

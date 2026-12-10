@@ -1359,6 +1359,18 @@ export function ReaderScreen({ route, navigation }: Props) {
           .split("/")
           .map((s) => encodeURIComponent(s))
           .join("/");
+        const wordWiseSettings = useWordWiseStore.getState();
+        const wordWise =
+          wordWiseSettings.bookWordWiseEnabled[bookId] === true
+            ? {
+                enabled: true,
+                dictionaryUrl: await getWordWiseDictionaryUrl(serverUrl).catch(() => ""),
+                hintLevel: wordWiseSettings.hintLevel,
+                knownWords: wordWiseSettings.knownWords,
+                customWords: wordWiseSettings.customWords,
+                aiRefineEnabled: wordWiseSettings.aiRefineEnabled,
+              }
+            : undefined;
 
         activeWordWiseSection.current = undefined;
         setWordWiseLayout(undefined);
@@ -1369,6 +1381,7 @@ export function ReaderScreen({ route, navigation }: Props) {
           fileName,
           mimeType,
           lastLocation,
+          wordWise,
           pageMargin: readSettings.pageMargin,
           paginatedLayout: readSettings.paginatedLayout,
           settings: {

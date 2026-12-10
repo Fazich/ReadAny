@@ -216,12 +216,18 @@ export function lookupSelectionWord(
 }
 
 let dictionaries = new Map<string, Promise<WordWiseDictionary>>();
+const loadedDictionaries = new Map<string, WordWiseDictionary>();
+
+export function getLoadedWordWiseDictionary(url: string): WordWiseDictionary | undefined {
+  return loadedDictionaries.get(url);
+}
 
 export function loadWordWiseDictionary(url: string): Promise<WordWiseDictionary> {
   let pending = dictionaries.get(url);
   if (!pending) {
     // The localhost port may change between reader sessions.
     dictionaries = new Map();
+    loadedDictionaries.clear();
     pending = (async () => {
       const response = await fetch(url);
       if (!response.ok) throw new Error(`Word Wise dictionary HTTP ${response.status}`);
@@ -236,6 +242,7 @@ export function loadWordWiseDictionary(url: string): Promise<WordWiseDictionary>
       const dictionary = JSON.parse(json) as WordWiseDictionary;
       if (dictionary.v !== 1 || !dictionary.w || !dictionary.i)
         throw new Error("Invalid Word Wise dictionary");
+      if (dictionaries.get(url) === pending) loadedDictionaries.set(url, dictionary);
       return dictionary;
     })();
     dictionaries.set(url, pending);

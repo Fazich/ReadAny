@@ -1524,7 +1524,7 @@
       wordWiseReader?.dispose();
       wordWiseReader = null;
       wordWiseBookId = msg.bookId ?? null;
-      wordWiseOptions = null;
+      wordWiseOptions = msg.wordWise ?? null;
       clearReaderSearch(null);
       currentViewMode = msg.settings?.viewMode || 'paginated';
       currentPaginatedLayout = msg.settings?.paginatedLayout || msg.paginatedLayout || 'double';
@@ -1672,6 +1672,9 @@
             applyRendererFlowMode(el.renderer);
           }
           applyDocStyles(doc);
+          if (_rubyMode && (_rubyWordDict || _rubyCharDict)) {
+            try { doInjectRubyAnnotations(doc, _rubyMode); } catch(e) {}
+          }
           if (!el.isFixedLayout && typeof index === 'number') wordWiseReader?.load(index, doc);
           if (currentBookIsPdf && typeof index === 'number') {
             pdfDocIndexMap.set(doc, index);
@@ -1682,10 +1685,6 @@
           attachSelectionListener(doc);
           attachNoteLongPress(doc);
           refreshUserAnnotations(100);
-          // Auto-inject ruby annotations if enabled
-          if (_rubyMode && (_rubyWordDict || _rubyCharDict)) {
-            try { doInjectRubyAnnotations(doc, _rubyMode); } catch(e) {}
-          }
         });
 
         var snippetTimer = null;
@@ -1846,7 +1845,7 @@
         if (!el.isFixedLayout && msg.bookId && window.ReadAnyWordWise) {
           wordWiseReader = new window.ReadAnyWordWise.WordWiseReader(msg.bookId, (chapter) => {
             postToRN('wordwise-chapter', { bookId: msg.bookId, chapter });
-          }, (doc, index, mutate) => el.preserveContentRanges(doc, index, mutate));
+          });
           wordWiseReader.setLineHeight(currentLineHeight);
           if (wordWiseOptions) wordWiseReader.configure(wordWiseOptions);
         }
@@ -2879,6 +2878,22 @@ html, body {
         if (!state || state.moved || e.changedTouches.length !== 1) return;
         if (Date.now() - state.startedAt > MAX_TAP_MS) return;
         const touch = e.changedTouches[0];
+        const target = e.target || state.target;
+        const sel = doc.getSelection();
+        const hasActiveSelection = !!(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
+        const wordWiseHit = hasActiveSelection ? undefined
+          : wordWiseReader?.hitTest(doc, { x: touch.clientX, y: touch.clientY }, target);
+        const showWordWiseTap = (tap) => {
+          const frame = doc.defaultView?.frameElement?.getBoundingClientRect();
+          if (frame) { tap.rect.x += frame.left; tap.rect.y += frame.top; }
+          e.preventDefault();
+          e.stopPropagation();
+          postToRN('wordwise-tap', tap);
+        };
+        if (wordWiseHit?.hitArea === 'gloss') {
+          showWordWiseTap(wordWiseHit.tap);
+          return;
+        }
         const hitAnnotation = state.annotationRangeHit || isPointInAnnotationRange(doc, touch.clientX, touch.clientY);
         if (hitAnnotation) {
           e.preventDefault();
@@ -2893,17 +2908,10 @@ html, body {
           return;
         }
 
-        const target = e.target || state.target;
-        const sel = doc.getSelection();
-        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+        if (hasActiveSelection) return;
 
-        const wordWiseTap = wordWiseReader?.tap(doc, target);
-        if (wordWiseTap) {
-          const frame = doc.defaultView?.frameElement?.getBoundingClientRect();
-          if (frame) { wordWiseTap.rect.x += frame.left; wordWiseTap.rect.y += frame.top; }
-          e.preventDefault();
-          e.stopPropagation();
-          postToRN('wordwise-tap', wordWiseTap);
+        if (wordWiseHit?.hitArea === 'word') {
+          showWordWiseTap(wordWiseHit.tap);
           return;
         }
 
@@ -3128,9 +3136,18 @@ html, body {
           // iOS hack: remove and re-add to dismiss system menu
           iosHackPending = true;
           doc.__readany_isJiggling = true;
-          sel.removeAllRanges();
+          const preservePage = (changeSelection) => {
+            const renderer = view?.renderer;
+            const position = !view?.isFixedLayout && !renderer?.scrolled
+              ? renderer?.containerPosition : undefined;
+            changeSelection();
+            if (typeof position === 'number' && renderer.containerPosition !== position) {
+              renderer.containerPosition = position;
+            }
+          };
+          preservePage(() => sel.removeAllRanges());
           setTimeout(() => {
-            sel.addRange(range);
+            preservePage(() => sel.addRange(range));
             doc.__readany_isJiggling = false;
             iosHackPending = false;
             emitSelection(doc, sel, range);
@@ -4921,6 +4938,7 @@ html, body {
           div.textContent = r.translatedText;
           el.parentNode.insertBefore(div, el.nextSibling);
         }
+        wordWiseReader?.invalidate(doc);
         await waitForReaderLayoutStable(doc);
       } catch (err) {
         console.error('[WebView] Error injecting translations:', err);
@@ -4954,6 +4972,7 @@ html, body {
         }
         var style = doc.getElementById('readany-chapter-translation-style');
         if (style) style.remove();
+        wordWiseReader?.invalidate(doc);
       } catch (err) {
         console.error('[WebView] Error removing translations:', err);
       }
@@ -5224,7 +5243,10 @@ html, body {
           } catch(e) {}
         }
       }
-      if (doc) doInjectRubyAnnotations(doc, _rubyMode);
+      if (doc) {
+        doInjectRubyAnnotations(doc, _rubyMode);
+        wordWiseReader?.refresh(doc);
+      }
     };
 
     // Called from RN to remove ruby
@@ -5244,7 +5266,10 @@ html, body {
           } catch(e) {}
         }
       }
-      if (doc) doRemoveRubyAnnotations(doc);
+      if (doc) {
+        doRemoveRubyAnnotations(doc);
+        wordWiseReader?.refresh(doc);
+      }
     };
   </script>
 

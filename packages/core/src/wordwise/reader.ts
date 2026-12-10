@@ -3,12 +3,15 @@ import {
   type WordWiseDictionary,
   type WordWiseLevel,
   type WordWiseOccurrence,
+  getLoadedWordWiseDictionary,
   loadWordWiseDictionary,
 } from "./dictionary";
 import {
-  getWordWiseTap,
   hideWordWiseLemma,
+  hitTestWordWise,
   injectWordWise,
+  invalidateWordWiseLayout,
+  prepareWordWiseStyle,
   removeWordWise,
   scheduleWordWiseLayout,
   syncWordWiseStyle,
@@ -41,8 +44,6 @@ interface Section {
 
 let nextDocVersion = 0;
 
-type DocumentMutation = <T>(doc: Document, index: number, mutate: () => T) => T;
-
 function sameCustomWords(
   previous: WordWiseOptions["customWords"],
   current: WordWiseOptions["customWords"],
@@ -70,7 +71,6 @@ function sameCustomWords(
 export class WordWiseReader {
   private sections = new Map<number, Section>();
   private options?: WordWiseOptions;
-  private dictionary?: WordWiseDictionary;
   private currentSectionIndex?: number;
   private requestedVersion?: number;
   private pendingNotification = false;
@@ -79,7 +79,6 @@ export class WordWiseReader {
   constructor(
     private bookId: string,
     private onActiveReady: (chapter: WordWiseChapter | null) => void,
-    private mutate: DocumentMutation = (_doc, _index, mutate) => mutate(),
   ) {}
 
   configure(options: WordWiseOptions) {
@@ -104,6 +103,12 @@ export class WordWiseReader {
       this.onActiveReady(null);
     }
     if (reinject) {
+      if (
+        options.enabled &&
+        options.dictionaryUrl &&
+        !getLoadedWordWiseDictionary(options.dictionaryUrl)
+      )
+        void loadWordWiseDictionary(options.dictionaryUrl).catch(() => {});
       for (const section of this.sections.values()) void this.render(section);
     } else if (!options.aiRefineEnabled && previous?.aiRefineEnabled) {
       for (const section of this.sections.values()) {
@@ -147,7 +152,8 @@ export class WordWiseReader {
       this.requestedVersion = undefined;
       this.onActiveReady(null);
     }
-    for (const { doc } of this.sections.values()) scheduleWordWiseLayout(doc);
+    for (const { doc } of this.sections.values())
+      scheduleWordWiseLayout(doc, { refillBuffer: true });
     this.notifyWhenReady();
   }
 
@@ -156,10 +162,26 @@ export class WordWiseReader {
     for (const { doc } of this.sections.values()) syncWordWiseStyle(doc, lineHeight);
   }
 
+  invalidate(doc?: Document) {
+    for (const section of this.sections.values()) {
+      if (!doc || section.doc === doc) invalidateWordWiseLayout(section.doc);
+    }
+  }
+
+  refresh(doc: Document) {
+    const section = Array.from(this.sections.values()).find((section) => section.doc === doc);
+    if (!section || !this.options?.enabled) return;
+    if (this.currentSectionIndex === section.index) {
+      this.requestedVersion = undefined;
+      this.onActiveReady(null);
+    }
+    void this.render(section);
+  }
+
   private hideLemma(lemma: string) {
     for (const section of this.sections.values()) {
       if (!section.occurrences.some((item) => item.lemma === lemma)) continue;
-      this.mutate(section.doc, section.index, () => hideWordWiseLemma(section.doc, lemma));
+      hideWordWiseLemma(section.doc, lemma);
       section.occurrences = section.occurrences.filter((item) => item.lemma !== lemma);
     }
   }
@@ -179,8 +201,12 @@ export class WordWiseReader {
       updateWordWiseGlosses(section.doc, glosses);
   }
 
-  tap(doc: Document, target: EventTarget | null) {
-    return this.dictionary ? getWordWiseTap(doc, target, this.dictionary) : undefined;
+  hitTest(doc: Document, point: { x: number; y: number }, target?: EventTarget | null) {
+    return hitTestWordWise(doc, point, target);
+  }
+
+  tap(doc: Document, target: EventTarget | null, point?: { x: number; y: number }) {
+    return point && this.hitTest(doc, point, target)?.tap;
   }
 
   dispose() {
@@ -202,34 +228,49 @@ export class WordWiseReader {
     section.version = version;
     section.ready = false;
     if (!options?.enabled || !options.dictionaryUrl) {
-      if (section.occurrences.length) {
-        this.mutate(section.doc, section.index, () => removeWordWise(section.doc));
-        section.occurrences = [];
-      }
+      removeWordWise(section.doc);
+      section.occurrences = [];
       return;
     }
     try {
-      const dictionary = await loadWordWiseDictionary(options.dictionaryUrl);
+      let dictionary = getLoadedWordWiseDictionary(options.dictionaryUrl);
+      if (!dictionary) {
+        prepareWordWiseStyle(section.doc, this.lineHeight);
+        dictionary = await loadWordWiseDictionary(options.dictionaryUrl);
+      }
       const current = this.options;
       if (section.version !== version || !current?.enabled) return;
-      this.dictionary = dictionary;
-      section.occurrences = this.mutate(section.doc, section.index, () =>
-        injectWordWise(
-          section.doc,
-          dictionary,
-          current.hintLevel,
-          current.knownWords,
-          this.lineHeight,
-          current.customWords,
-        ),
-      );
+      this.inject(section, dictionary, current);
       section.ready = true;
       this.notifyWhenReady();
     } catch (error) {
-      if (section.version === version && (error as Error | undefined)?.name !== "AbortError") {
+      if (section.version !== version) return;
+      removeWordWise(section.doc);
+      section.occurrences = [];
+      if ((error as Error | undefined)?.name !== "AbortError")
         console.warn("[WordWise] Failed to render chapter hints", error);
-      }
     }
+  }
+
+  private inject(section: Section, dictionary: WordWiseDictionary, options: WordWiseOptions) {
+    section.occurrences = injectWordWise(
+      section.doc,
+      dictionary,
+      options.hintLevel,
+      options.knownWords,
+      this.lineHeight,
+      options.customWords,
+      (occurrences) => {
+        if (!section.ready) return;
+        section.occurrences = occurrences;
+        section.version = ++nextDocVersion;
+        if (this.currentSectionIndex === section.index) {
+          this.requestedVersion = undefined;
+          this.onActiveReady(null);
+        }
+        this.notifyWhenReady();
+      },
+    );
   }
 
   private notifyWhenReady() {

@@ -959,10 +959,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
     const aiRefineEnabled = useWordWiseStore((state) => state.aiRefineEnabled);
     useEffect(() => {
       if (isFixedLayout) return;
-      const reader = new WordWiseReader(bookKey, scheduleWordWiseAI, (doc, index, mutate) => {
-        const view = viewRef.current;
-        return view ? view.preserveContentRanges(doc, index, mutate) : mutate();
-      });
+      const reader = new WordWiseReader(bookKey, scheduleWordWiseAI);
       wordWise.current = reader;
       return () => {
         reader.dispose();
@@ -1978,6 +1975,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               el.parentNode?.insertBefore(div, el.nextSibling);
             }
 
+            wordWise.current?.invalidate(doc);
             await waitForReaderLayoutStable(view);
           } catch (err) {
             console.error("[injectChapterTranslations] Error:", err);
@@ -1995,6 +1993,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
 
             const style = doc.getElementById("readany-chapter-translation-style");
             style?.remove();
+            wordWise.current?.invalidate(doc);
           } catch (err) {
             console.error("[removeChapterTranslations] Error:", err);
           }
@@ -2026,6 +2025,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
                 String(!originalVisible && translationVisible),
               );
             });
+            wordWise.current?.invalidate(doc);
           } catch (err) {
             console.error("[applyChapterTranslationVisibility] Error:", err);
           }
@@ -2046,6 +2046,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             }
             const { injectRubyAnnotations } = await import("@/lib/ruby/ruby-injector");
             injectRubyAnnotations(doc, mode);
+            wordWise.current?.refresh(doc);
           } catch (err) {
             console.warn("[injectRuby] Error:", err);
           }
@@ -2058,6 +2059,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
             const doc = contents[0].doc as Document;
             const { removeRubyAnnotations } = await import("@/lib/ruby/ruby-injector");
             removeRubyAnnotations(doc);
+            wordWise.current?.refresh(doc);
           } catch (err) {
             console.warn("[removeRuby] Error:", err);
           }
@@ -2163,6 +2165,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
               if (isPinyinDictLoaded()) {
                 const { injectRubyAnnotations } = await import("@/lib/ruby/ruby-injector");
                 injectRubyAnnotations(detail.doc as Document, rubyMode);
+                wordWise.current?.refresh(detail.doc as Document);
               }
             }
           } catch (err) {
@@ -2605,7 +2608,9 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           );
         };
 
+        let handledWordWiseTap = false;
         const handlePointerDown = () => {
+          handledWordWiseTap = false;
           // Reset annotation click flag
           annotationClickedRef.current = false;
           // Record if there's a selection when pointer goes down
@@ -2617,7 +2622,6 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           );
         };
 
-        let handledWordWiseTap = false;
         const handlePointerUp = (ev: PointerEvent) => {
           handledWordWiseTap = false;
           // Right-click is reserved for context-menu suppression only — never
@@ -2627,17 +2631,18 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           const targetEl = node?.nodeType === 1 ? (node as Element) : node?.parentElement;
           if (
             ev.button === 0 &&
-            targetEl?.closest(".readany-wordwise") &&
             !hadSelectionOnPointerDown.current &&
             doc.getSelection()?.isCollapsed
           ) {
-            const overlayer = !targetEl.closest(".readany-wordwise-rt")
+            const point = { x: ev.clientX, y: ev.clientY };
+            const hit = wordWise.current?.hitTest(doc, point, targetEl);
+            const overlayer = hit?.hitArea === "word"
               ? getRendererContents(viewRef.current).find((content) => content.doc === doc)?.overlayer
               : null;
-            const [annotation] = overlayer?.hitTest?.({ x: ev.clientX, y: ev.clientY }) ?? [];
+            const [annotation] = overlayer?.hitTest?.(point) ?? [];
             const hitsAnnotation =
               annotation && !annotation.startsWith("foliate-search:") && !annotation.startsWith("search:");
-            const tap = hitsAnnotation ? undefined : wordWise.current?.tap(doc, targetEl);
+            const tap = hitsAnnotation ? undefined : hit?.tap;
             if (tap) {
               const frame = doc.defaultView?.frameElement?.getBoundingClientRect();
               if (frame) {
@@ -2856,9 +2861,7 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         doc.addEventListener(
           "click",
           (event) => {
-            const node = event.target as Node | null;
-            const targetEl = node?.nodeType === 1 ? (node as Element) : node?.parentElement;
-            if (!handledWordWiseTap || !targetEl?.closest(".readany-wordwise")) return;
+            if (!handledWordWiseTap) return;
             handledWordWiseTap = false;
             event.preventDefault();
             event.stopImmediatePropagation();

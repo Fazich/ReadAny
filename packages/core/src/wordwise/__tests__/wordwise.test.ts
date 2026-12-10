@@ -8,6 +8,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as CFI from "../../../../foliate-js/epubcfi.js";
+import "../../../../foliate-js/paginator.js";
 import { View } from "../../../../foliate-js/view.js";
 import type { IPlatformService } from "../../services/platform";
 import type { AIConfig } from "../../types";
@@ -22,6 +23,8 @@ import {
   extractCustomWord,
   extractLookupWord,
   formatCustomWordWiseGloss,
+  getLoadedWordWiseDictionary,
+  loadWordWiseDictionary,
   lookupSelectionWord,
   lookupWordWise,
   lookupWordWiseCustom,
@@ -31,8 +34,10 @@ import {
 import {
   getWordWiseTap,
   hideWordWiseLemma,
+  hitTestWordWise,
   injectWordWise,
   layoutWordWiseGlosses,
+  prepareWordWiseStyle,
   removeWordWise,
   syncWordWiseStyle,
   updateWordWiseGlosses,
@@ -67,7 +72,72 @@ const makeDoc = (body: string) =>
     `<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>${body}</body></html>`,
     "application/xhtml+xml",
   );
-const makeLiveDoc = () => document.implementation.createHTMLDocument();
+const liveHosts: HTMLElement[] = [];
+function makeLiveDoc(body = "") {
+  const host = document.createElement("div");
+  const frame = document.createElement("iframe");
+  host.append(frame);
+  document.body.append(host);
+  vi.spyOn(document.body, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1800, 600));
+  liveHosts.push(host);
+  const doc = required(frame.contentDocument);
+  doc.body.innerHTML = body;
+  mockWordGeometry(doc);
+  return doc;
+}
+
+function mockWordGeometry(doc: Document, width = 1800, height = 600) {
+  const rect = new DOMRect(0, 0, width, height);
+  const frame = required(doc.defaultView?.frameElement);
+  for (const element of [frame, required(frame.parentElement), doc.documentElement, doc.body]) {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(rect);
+  }
+  for (const element of doc.querySelectorAll("p")) {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(rect);
+  }
+  const fragments = (range: Range) => {
+    const { startContainer, startOffset, endOffset } = range;
+    const before = createRange();
+    before.selectNodeContents(doc.body);
+    before.setEnd(startContainer, startOffset);
+    return [new DOMRect(20 + before.toString().length * 7, 48, (endOffset - startOffset) * 7, 16)];
+  };
+  const createRange = doc.createRange.bind(doc);
+  vi.spyOn(doc, "createRange").mockImplementation(() => {
+    const range = createRange();
+    Object.defineProperty(range, "getClientRects", {
+      configurable: true,
+      value: () => fragments(range),
+    });
+    Object.defineProperty(range, "getBoundingClientRect", {
+      configurable: true,
+      value: () => fragments(range)[0],
+    });
+    return range;
+  });
+  return frame;
+}
+
+function overlayFor(doc: Document) {
+  return doc.defaultView?.frameElement?.parentElement?.querySelector(".readany-wordwise-layer");
+}
+
+function pointFor(doc: Document, word: string, fromIndex = 0) {
+  const index = (doc.body.textContent ?? "").indexOf(word, fromIndex);
+  return { x: 21 + index * 7, y: 55 };
+}
+
+function glossAt(doc: Document, word: string) {
+  layoutWordWiseGlosses(doc);
+  const point = pointFor(doc, word);
+  return hitTestWordWise(doc, point)?.tap;
+}
+
+function displayedGloss(doc: Document, word: string) {
+  const tap = glossAt(doc, word);
+  return tap?.aiGloss ?? tap?.gloss;
+}
+
 const filter = CFI.defaultCFIFilter;
 const locations = (doc: Document, cfi: string) => CFI.toRange(doc, CFI.parse(cfi), filter) as Range;
 const cfiFrom = (range: Range) => CFI.fromRange(range, filter) as string;
@@ -84,6 +154,11 @@ function originalText(range: Range) {
 }
 
 afterEach(() => {
+  for (const host of liveHosts.splice(0)) {
+    const doc = host.querySelector("iframe")?.contentDocument;
+    if (doc) removeWordWise(doc);
+    host.remove();
+  }
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -186,7 +261,7 @@ describe("custom Word Wise lookup", () => {
 it("injects custom words across case and level, exposes tap metadata, and preserves NFC/NFD CFIs", () => {
   const text =
     "A Detective and communities met at the Café and cafe\u0301. Remain self-aware and self-conscious.";
-  const doc = makeDoc(`<p>${text}</p>`);
+  const doc = makeLiveDoc(`<p>${text}</p>`);
   const original = required(doc.querySelector("p")?.firstChild);
   const cafeStart = text.indexOf("Café");
   const cafeEnd = text.indexOf("cafe\u0301") + "cafe\u0301".length;
@@ -209,20 +284,24 @@ it("injects custom words across case and level, exposes tap metadata, and preser
   ]);
   expect(hints.every(({ isCustom }) => isCustom)).toBe(true);
   expect(doc.body.textContent).toBe(text);
-  const [detective, communities, cafe] = doc.querySelectorAll(".readany-wordwise");
-  expect(getWordWiseTap(doc, detective, customDictionary)).toMatchObject({
-    lemma: "detective",
-    level: 4,
-    isCustom: true,
-  });
-  expect(getWordWiseTap(doc, communities, customDictionary)).toMatchObject({
+  layoutWordWiseGlosses(doc);
+  expect(getWordWiseTap(doc, original, customDictionary, pointFor(doc, "Detective"))).toMatchObject(
+    {
+      lemma: "detective",
+      level: 4,
+      isCustom: true,
+    },
+  );
+  expect(
+    getWordWiseTap(doc, original, customDictionary, pointFor(doc, "communities")),
+  ).toMatchObject({
     lemma: "community",
     level: undefined,
     phonetic: "kəˈmjuːnəti",
     detail: "n. 社区",
     isCustom: true,
   });
-  expect(getWordWiseTap(doc, cafe, customDictionary)).toMatchObject({
+  expect(getWordWiseTap(doc, original, customDictionary, pointFor(doc, "Café"))).toMatchObject({
     lemma: "café",
     level: undefined,
     phonetic: "",
@@ -231,9 +310,9 @@ it("injects custom words across case and level, exposes tap metadata, and preser
   });
   expect(originalText(locations(doc, cfi))).toBe(text.slice(cafeStart, cafeEnd));
   expect(cfiFrom(locations(doc, cfi))).toBe(cfi);
-  const cafeText = required(cafe.firstChild);
   const selected = doc.createRange();
-  selected.selectNodeContents(cafeText);
+  selected.setStart(original, cafeStart);
+  selected.setEnd(original, cafeStart + "Café".length);
   const afterInjection = cfiFrom(selected);
   removeWordWise(doc);
   expect(originalText(locations(doc, afterInjection))).toBe("Café");
@@ -406,41 +485,43 @@ it("filters cumulative levels and known words and suppresses mid-sentence names 
   }
 });
 
-it("injects minimal semantic markup, updates and hides hints, and restores the original DOM", () => {
-  const doc = makeDoc(
+it("renders hints outside the original DOM and preserves live text and selection", () => {
+  const doc = makeLiveDoc(
     "<p>We pursued a <em>detective</em>. We pursue answers.</p><pre>pursue</pre>",
   );
   const original = doc.body.innerHTML;
+  const text = required(doc.querySelector("p")?.firstChild);
   const [first] = injectWordWise(doc, dictionary, 5, [], 2.5);
-  const ruby = required(doc.querySelector(".readany-wordwise"));
-  expect(ruby.tagName.toLowerCase()).toBe("span");
-  expect(ruby.childNodes).toHaveLength(2);
-  expect(ruby.querySelector(".readany-wordwise-rt")?.children).toHaveLength(0);
-  expect(ruby.querySelector(".readany-wordwise-rt")?.getAttribute("aria-hidden")).toBe("true");
-  expect(ruby.querySelector(".readany-wordwise-rt")?.textContent).toBe("");
-  expect(ruby.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss")).toBeTruthy();
-  expect(doc.body.textContent).toBe("We pursued a detective. We pursue answers.pursue");
-  expect(doc.querySelectorAll("ruby, rt")).toHaveLength(0);
-  expect(getWordWiseTap(doc, ruby, dictionary)).toMatchObject({
+  layoutWordWiseGlosses(doc);
+  const overlay = required(overlayFor(doc));
+  expect(overlay.getAttribute("aria-hidden")).toBe("true");
+  expect(overlay.querySelectorAll(".readany-wordwise-gloss")).toHaveLength(3);
+  expect(overlay.querySelectorAll(".readany-wordwise-caret")).toHaveLength(3);
+  expect(doc.body.innerHTML).toBe(original);
+  expect(doc.querySelector("p")?.firstChild).toBe(text);
+  const point = pointFor(doc, "pursued");
+  expect(getWordWiseTap(doc, text, dictionary, point)).toMatchObject({
     word: "pursued",
     lemma: "pursue",
     sentence: "We pursued a detective.",
   });
-  const override = doc.createElementNS("http://www.w3.org/1999/xhtml", "style");
+  const override = doc.createElement("style");
   override.id = "readany-reader-override-style";
   doc.head.appendChild(override);
   syncWordWiseStyle(doc, 2.6);
   expect(doc.head.lastElementChild?.id).toBe("readany-wordwise-style");
   expect(doc.head.lastElementChild?.textContent).toContain("--ww-reader-line-height: 2.6");
   updateWordWiseGlosses(doc, { [first.id]: "继续追寻" });
-  expect(ruby.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss")).toBe(
-    "继续追寻",
-  );
-  expect(getWordWiseTap(doc, ruby, dictionary)?.aiGloss).toBe("继续追寻");
+  layoutWordWiseGlosses(doc);
+  expect(overlay.querySelector(".readany-wordwise-gloss")?.textContent).toBe("继续追寻");
+  expect(getWordWiseTap(doc, text, dictionary, point)?.aiGloss).toBe("继续追寻");
   hideWordWiseLemma(doc, "pursue");
-  expect(doc.querySelectorAll(".readany-wordwise")).toHaveLength(1);
+  expect(overlay.querySelectorAll(".readany-wordwise-gloss")).toHaveLength(1);
+  expect(hitTestWordWise(doc, point)).toBeUndefined();
   removeWordWise(doc);
+  expect(overlay.isConnected).toBe(false);
   expect(doc.body.innerHTML).toBe(original);
+  expect(doc.querySelector("p")?.firstChild).toBe(text);
   expect(doc.getElementById("readany-wordwise-style")).toBeNull();
   expect(doc.documentElement.hasAttribute("data-readany-wordwise")).toBe(false);
   expect(doc.documentElement.hasAttribute("data-ww-ready")).toBe(false);
@@ -485,17 +566,10 @@ it("round-trips pre- and post-injection CFIs through levels 1 ↔ 5 and mark-kno
     injectWordWise(doc, dictionary, level, []);
     verify();
   }
-  const pursued = required(p.querySelector('.readany-wordwise[data-ww-lemma="pursue"]'));
-  const rangeInRuby = doc.createRange();
-  rangeInRuby.setStart(required(pursued.firstChild), 1);
-  rangeInRuby.setEnd(
-    required(p.querySelectorAll('.readany-wordwise[data-ww-lemma="detective"]')[1].firstChild),
-    5,
-  );
-  expect(cfiFrom(rangeInRuby)).toBe(cfi);
-  rangeInRuby.setStart(pursued, 0);
-  rangeInRuby.setEnd(pursued, 2);
-  expect(cfiFrom(rangeInRuby)).toBe(boundaryCfi);
+  expect(input.startContainer).toBe(first);
+  expect(input.endContainer).toBe(last);
+  expect(cfiFrom(input)).toBe(cfi);
+  expect(cfiFrom(boundary)).toBe(boundaryCfi);
   hideWordWiseLemma(doc, "pursue");
   verify();
   removeWordWise(doc);
@@ -544,10 +618,8 @@ it("only requests AI for a relocated active document and ignores a stale documen
     aiRefineEnabled: true,
     dictionaryUrl: "https://example.test/wordwise.bin",
   });
-  const first = makeLiveDoc();
-  const adjacent = makeLiveDoc();
-  first.body.innerHTML = "<p>They pursue their goal.</p>";
-  adjacent.body.innerHTML = "<p>The detective stopped.</p>";
+  const first = makeLiveDoc("<p>They pursue their goal.</p>");
+  const adjacent = makeLiveDoc("<p>The detective stopped.</p>");
   reader.load(0, first);
   reader.load(1, adjacent);
   expect(chapters).toEqual([]);
@@ -555,20 +627,14 @@ it("only requests AI for a relocated active document and ignores a stale documen
   release();
   await vi.waitFor(() => expect(chapters).toHaveLength(1));
   expect(chapters[0].sectionIndex).toBe(1);
-  expect(first.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss")).toBe(
-    "追求; 寻求",
-  );
+  expect(displayedGloss(first, "pursue")).toBe("追求; 寻求");
   reader.relocate(0);
   await vi.waitFor(() => expect(chapters).toHaveLength(2));
   expect(chapters[1].sectionIndex).toBe(0);
   reader.apply(chapters[0], { "0": "无效的释义" });
-  expect(adjacent.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss")).not.toBe(
-    "无效的释义",
-  );
+  expect(glossAt(adjacent, "detective")?.aiGloss).not.toBe("无效的释义");
   reader.apply(chapters[1], { "0": "努力追寻" });
-  expect(first.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss")).toBe(
-    "努力追寻",
-  );
+  expect(displayedGloss(first, "pursue")).toBe("努力追寻");
   reader.configure({
     enabled: true,
     hintLevel: 4,
@@ -578,9 +644,7 @@ it("only requests AI for a relocated active document and ignores a stale documen
   });
   await vi.waitFor(() => expect(chapters).toHaveLength(3));
   reader.apply(chapters[1], { "0": "前一次释义" });
-  expect(first.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss")).toBe(
-    "追求; 寻求",
-  );
+  expect(displayedGloss(first, "pursue")).toBe("追求; 寻求");
   reader.dispose();
 });
 
@@ -606,19 +670,19 @@ function stubCustomDictionary() {
   );
 }
 
-function rubyFor(doc: Document, lemma: string) {
-  return doc.querySelector(`.readany-wordwise[data-ww-lemma="${lemma}"]`);
+function renderedGlosses(doc: Document) {
+  layoutWordWiseGlosses(doc);
+  return Array.from(
+    overlayFor(doc)?.querySelectorAll(".readany-wordwise-gloss") ?? [],
+    (node) => node.textContent,
+  );
 }
 
 it("reinjects changes to saved words and restores a masked hyphenated subword after removal", async () => {
   stubCustomDictionary();
-  const doc = makeLiveDoc();
-  doc.body.innerHTML = "<p>She was self‑conscious and conscious of the café's name.</p>";
-  const mutate = vi.fn();
-  const reader = new WordWiseReader("custom-words", vi.fn(), (_doc, _index, change) => {
-    mutate();
-    return change();
-  });
+  const doc = makeLiveDoc("<p>She was self‑conscious and conscious of the café's name.</p>");
+  const original = doc.body.innerHTML;
+  const reader = new WordWiseReader("custom-words", vi.fn());
   const options: WordWiseOptions = {
     enabled: true,
     hintLevel: 4,
@@ -626,43 +690,37 @@ it("reinjects changes to saved words and restores a masked hyphenated subword af
     aiRefineEnabled: false,
     dictionaryUrl: "https://example.test/custom-words.bin",
   };
-  const surfaces = (lemma: string) =>
-    Array.from(doc.querySelectorAll(`[data-ww-lemma="${lemma}"]`), (node) => node.textContent);
   reader.configure(options);
   reader.load(0, doc);
-  await vi.waitFor(() => expect(surfaces("conscious")).toEqual(["conscious", "conscious"]));
+  await vi.waitFor(() => expect(renderedGlosses(doc)).toEqual(["有意识的", "有意识的"]));
 
   const customWords = {
     "self-conscious": customWord("self-conscious", "不自在"),
     café: customWord("café", "咖啡馆"),
   };
   reader.configure({ ...options, customWords });
-  await vi.waitFor(() => expect(surfaces("self-conscious")).toEqual(["self‑conscious"]));
-  expect(surfaces("conscious")).toEqual(["conscious"]);
-  expect(surfaces("café")).toEqual(["café's"]);
-  const annotation = rubyFor(doc, "self-conscious");
-  mutate.mockClear();
+  expect(renderedGlosses(doc)).toEqual(["不自在", "有意识的", "咖啡馆"]);
+  expect(glossAt(doc, "self‑conscious")?.word).toBe("self‑conscious");
+  expect(glossAt(doc, "café")?.word).toBe("café's");
+  const overlay = overlayFor(doc);
   reader.configure({ ...options, customWords: JSON.parse(JSON.stringify(customWords)) });
-  await Promise.resolve();
-  expect(mutate).not.toHaveBeenCalled();
-  expect(rubyFor(doc, "self-conscious")).toBe(annotation);
+  expect(overlayFor(doc)).toBe(overlay);
 
   const edited = { ...customWords, "self-conscious": customWord("self-conscious", "拘谨") };
   reader.configure({ ...options, customWords: edited });
-  await vi.waitFor(() => {
-    expect(reader.tap(doc, rubyFor(doc, "self-conscious"))?.gloss).toBe("拘谨");
-  });
+  expect(reader.tap(doc, null, pointFor(doc, "self‑conscious"))).toBeUndefined();
+  layoutWordWiseGlosses(doc);
+  expect(reader.tap(doc, null, pointFor(doc, "self‑conscious"))?.gloss).toBe("拘谨");
   reader.configure({ ...options, customWords: { café: customWords.café } });
-  await vi.waitFor(() => expect(surfaces("conscious")).toEqual(["conscious", "conscious"]));
-  expect(rubyFor(doc, "self-conscious")).toBeNull();
+  expect(renderedGlosses(doc)).toEqual(["有意识的", "有意识的", "咖啡馆"]);
   reader.dispose();
+  expect(doc.body.innerHTML).toBe(original);
 });
 
 it("excludes custom words from AI requests and cached glosses", async () => {
   stubCustomDictionary();
   const root = await mkdtemp(join(tmpdir(), "wordwise-custom-cache-"));
-  const doc = makeLiveDoc();
-  doc.body.innerHTML = "<p>They pursue a detective.</p>";
+  const doc = makeLiveDoc("<p>They pursue a detective.</p>");
   const activeReady = vi.fn<(chapter: WordWiseChapter | null) => void>();
   const reader = new WordWiseReader("custom-cache", activeReady);
   const options: WordWiseOptions = {
@@ -702,18 +760,16 @@ it("excludes custom words from AI requests and cached glosses", async () => {
       cache,
     );
     expect(request).not.toHaveBeenCalled();
-    expect(reader.tap(doc, rubyFor(doc, "detective"))?.aiGloss).toBe("缓存侦探");
-    expect(reader.tap(doc, rubyFor(doc, "pursue"))).toMatchObject({
+    expect(glossAt(doc, "detective")?.aiGloss).toBe("缓存侦探");
+    expect(glossAt(doc, "pursue")).toMatchObject({
       gloss: "我的释义",
       aiGloss: undefined,
     });
     reader.apply(chapter, { "0": "不应覆盖" });
-    expect(
-      rubyFor(doc, "pursue")?.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss"),
-    ).toBe("我的释义");
+    expect(glossAt(doc, "pursue")?.aiGloss).toBeUndefined();
 
     reader.configure({ ...options, hintLevel: 1, customWords: saved });
-    await vi.waitFor(() => expect(rubyFor(doc, "detective")).toBeNull());
+    expect(glossAt(doc, "detective")).toBeUndefined();
     expect(activeChapters()).toHaveLength(2);
   } finally {
     reader.dispose();
@@ -903,7 +959,7 @@ it("preserves live highlights while ignoring excluded selections and unresolved 
   const result = view.preserveContentRanges(doc, 0, () => injectWordWise(doc, dictionary, 5, []));
   expect(result).toHaveLength(1);
   expect(highlight.toString()).toBe("ursu");
-  expect(highlight.startContainer.parentElement?.className).toBe("readany-wordwise");
+  expect(highlight.startContainer).toBe(normalText);
   expect(rejectedSelection.startContainer).toBe(rejectedText);
   expect(rejectedSelection.toString()).toBe("rans");
   expect(rootSelection.startContainer).toBe(doc.documentElement);
@@ -934,152 +990,633 @@ it("hides newly known lemmas during a pending load or in place without restartin
     aiRefineEnabled: true,
     dictionaryUrl: "https://example.test/known-words.bin",
   };
-  const doc = makeLiveDoc();
-  doc.body.innerHTML = "<p>They pursue the detective and the merit of his story.</p>";
+  const doc = makeLiveDoc("<p>They pursue the detective and the merit of his story.</p>");
   reader.configure(options);
   reader.load(0, doc);
   reader.relocate(0);
   reader.configure({ ...options, knownWords: ["merit"] });
   finishLoading();
-  const matching = (lemma: string) =>
-    doc.querySelector(`.readany-wordwise[data-ww-lemma="${lemma}"]`);
-  await vi.waitFor(() => expect(matching("pursue")).toBeTruthy());
-  expect(matching("merit")).toBeNull();
+  await vi.waitFor(() => expect(glossAt(doc, "pursue")).toBeTruthy());
+  expect(glossAt(doc, "merit")).toBeUndefined();
   const notifications = activeReady.mock.calls;
   const chapter = required(notifications[notifications.length - 1]?.[0]);
-  const pursue = required(matching("pursue"));
+  const overlay = required(overlayFor(doc));
+  const pursue = overlay.firstElementChild;
   const occurrence = required(chapter.occurrences.find(({ lemma }) => lemma === "pursue"));
   reader.apply(chapter, { [occurrence.id]: "竭力追求" });
   activeReady.mockClear();
   reader.configure({ ...options, knownWords: ["merit", "detective"] });
-  expect(matching("pursue")).toBe(pursue);
-  expect(pursue.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss")).toBe(
-    "竭力追求",
-  );
-  expect(matching("detective")).toBeNull();
+  expect(glossAt(doc, "pursue")?.aiGloss).toBe("竭力追求");
+  expect(overlay.firstElementChild).toBe(pursue);
+  expect(glossAt(doc, "detective")).toBeUndefined();
   await Promise.resolve();
   expect(activeReady).not.toHaveBeenCalled();
   reader.configure({ ...options, knownWords: ["merit"] });
-  await vi.waitFor(() => expect(matching("detective")).toBeTruthy());
-  expect(matching("pursue")).not.toBe(pursue);
-  expect(
-    matching("pursue")?.querySelector(".readany-wordwise-rt")?.getAttribute("data-ww-gloss"),
-  ).toBe("追求; 寻求");
+  expect(glossAt(doc, "detective")).toBeTruthy();
+  expect(overlayFor(doc)).not.toBe(overlay);
+  expect(glossAt(doc, "pursue")?.aiGloss).toBeUndefined();
   reader.dispose();
 });
 
-it("handles WebKit text-node taps, hidden rubies, and glosses inside links", () => {
-  const doc = makeDoc('<p>We pursue a <a href="#note">detective</a>.</p>');
-  injectWordWise(doc, dictionary, 5, []);
-  const normal = required(doc.querySelector('.readany-wordwise[data-ww-lemma="pursue"]'));
-  const linked = required(doc.querySelector("a .readany-wordwise"));
-  expect(getWordWiseTap(doc, normal.firstChild, dictionary)?.word).toBe("pursue");
-  normal.setAttribute("data-ww-hidden", "");
-  expect(getWordWiseTap(doc, normal.firstChild, dictionary)).toBeUndefined();
-  expect(
-    getWordWiseTap(doc, normal.querySelector(".readany-wordwise-rt"), dictionary),
-  ).toBeUndefined();
-  expect(getWordWiseTap(doc, linked.firstChild, dictionary)).toBeUndefined();
-  expect(getWordWiseTap(doc, linked.querySelector(".readany-wordwise-rt"), dictionary)?.word).toBe(
-    "detective",
+it("gives gloss coordinates priority and passes word taps through links and controls", () => {
+  const doc = makeLiveDoc(
+    '<p>We pursue a <a href="#note">detective</a> and <button>abstruse</button>.</p>',
   );
+  injectWordWise(doc, dictionary, 5, []);
+  layoutWordWiseGlosses(doc);
+  const normal = required(doc.querySelector("p")?.firstChild);
+  const link = required(doc.querySelector("a")?.firstChild);
+  const button = required(doc.querySelector("button")?.firstChild);
+  const point = pointFor(doc, "pursue");
+  expect(hitTestWordWise(doc, point, normal)).toMatchObject({
+    hitArea: "word",
+    tap: { word: "pursue" },
+  });
+  expect(getWordWiseTap(doc, normal, dictionary, point)?.word).toBe("pursue");
+  expect(hitTestWordWise(doc, pointFor(doc, "detective"), link)).toBeUndefined();
+  expect(hitTestWordWise(doc, pointFor(doc, "abstruse"), button)).toBeUndefined();
+  const [, linkedGloss] = required(overlayFor(doc)).querySelectorAll<HTMLElement>(
+    ".readany-wordwise-gloss",
+  );
+  const glossPoint = {
+    x: Number.parseFloat(linkedGloss.style.left) - 2,
+    y: Number.parseFloat(linkedGloss.style.top) - 3,
+  };
+  expect(hitTestWordWise(doc, glossPoint, link)).toMatchObject({
+    hitArea: "gloss",
+    tap: { word: "detective" },
+  });
+  hideWordWiseLemma(doc, "detective");
+  expect(hitTestWordWise(doc, glossPoint, link)).toBeUndefined();
 });
 
-it("uses enough specificity to override mobile paragraph rhythm and excludes vertical writing", () => {
-  const doc = makeDoc("<p>They pursue their goal.</p>");
-  injectWordWise(doc, dictionary, 5, []);
+it("presets the reading line height only for horizontal Latin text and removes it for zero matches", () => {
+  const doc = makeDoc("<p>They read.</p>");
+  prepareWordWiseStyle(doc, 2.7);
   const css = required(doc.getElementById("readany-wordwise-style")?.textContent);
   const selector = ':root[data-readany-wordwise="on"]:not(.vrtl):not(.vltr)';
   expect(css).toContain(`${selector} body {`);
   expect(css).toContain(`${selector} body :is(p, div,`);
   expect(css).toContain(`${selector}:not([data-ww-column-layout]) body { padding-top:`);
   expect(css).toContain(":root[data-ww-column-layout]:not(.vrtl):not(.vltr) { padding-top:");
+  expect(css).toContain("--ww-reader-line-height: 2.7");
+  expect(injectWordWise(doc, dictionary, 5, [])).toEqual([]);
+  expect(doc.getElementById("readany-wordwise-style")).toBeNull();
+  expect(doc.documentElement.hasAttribute("data-readany-wordwise")).toBe(false);
+  doc.body.textContent = "pursue";
+  expect(injectWordWise(doc, dictionary, 5, [])).toHaveLength(1);
+  const overlay = doc.documentElement.querySelector(".readany-wordwise-layer");
+  expect(overlay?.parentElement).toBe(doc.documentElement);
+  expect(doc.body.innerHTML).toBe("pursue");
+  removeWordWise(doc);
+  const cjk = makeDoc("<p>你好</p>");
+  prepareWordWiseStyle(cjk);
+  expect(cjk.getElementById("readany-wordwise-style")).toBeNull();
+  doc.documentElement.classList.add("vrtl");
+  doc.body.textContent = "pursue";
+  prepareWordWiseStyle(doc);
+  expect(injectWordWise(doc, dictionary, 5, [])).toEqual([]);
+  expect(doc.getElementById("readany-wordwise-style")).toBeNull();
 });
 
-it("shortens the longer adjacent gloss before hiding a hint that cannot fit", () => {
-  const frame = document.createElement("iframe");
-  document.body.append(frame);
-  const doc = required(frame.contentDocument);
-  try {
-    doc.body.innerHTML = "<p>pursue detective abstruse</p>";
-    injectWordWise(doc, dictionary, 5, []);
-    vi.spyOn(doc.documentElement, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 62, 90),
-    );
-    const makeRange = doc.createRange.bind(doc);
-    vi.spyOn(doc, "createRange").mockImplementation(() => {
-      const range = makeRange();
-      Object.defineProperty(range, "getClientRects", {
-        value: () => {
-          const lemma = range.startContainer.parentElement?.getAttribute("data-ww-lemma");
-          const left = lemma === "pursue" ? 2 : lemma === "detective" ? 26 : 46;
-          return [new DOMRect(left, 20, 14, 14)];
-        },
-      });
-      return range;
+function mockRangeRects(doc: Document, fragments: (range: Range) => DOMRect[]) {
+  const createRange = Object.getPrototypeOf(doc).createRange.bind(doc) as () => Range;
+  const bounds = vi.fn((range: Range) => fragments(range)[0]);
+  const rects = vi.fn(fragments);
+  vi.spyOn(doc, "createRange").mockImplementation(() => {
+    const range = createRange();
+    Object.defineProperty(range, "getClientRects", {
+      configurable: true,
+      value: () => rects(range),
     });
-    const [first, second, third] = doc.querySelectorAll(".readany-wordwise");
-    const firstGloss = required(first.querySelector(".readany-wordwise-rt"));
-    vi.spyOn(firstGloss, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(0, 4, firstGloss.getAttribute("data-ww-gloss") === "追求" ? 20 : 52, 13),
-    );
-    vi.spyOn(
-      required(second.querySelector(".readany-wordwise-rt")),
-      "getBoundingClientRect",
-    ).mockReturnValue(new DOMRect(0, 4, 28, 13));
-    vi.spyOn(
-      required(third.querySelector(".readany-wordwise-rt")),
-      "getBoundingClientRect",
-    ).mockReturnValue(new DOMRect(0, 4, 40, 13));
+    Object.defineProperty(range, "getBoundingClientRect", {
+      configurable: true,
+      value: () => bounds(range),
+    });
+    return range;
+  });
+  return { bounds, rects };
+}
+
+function mockLayoutFrame(doc: Document) {
+  const callbacks = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const win = required(doc.defaultView);
+  vi.spyOn(win, "requestAnimationFrame").mockImplementation((callback) => {
+    callbacks.set(++id, callback);
+    return id;
+  });
+  vi.spyOn(win, "cancelAnimationFrame").mockImplementation((frame) => {
+    callbacks.delete(frame);
+  });
+  return () => {
+    expect(callbacks.size).toBe(1);
+    const [frame, callback] = required(callbacks.entries().next().value);
+    callbacks.delete(frame);
+    callback(0);
+  };
+}
+
+it("shortens the longer adjacent gloss and hides a hint that cannot fit", () => {
+  const doc = makeLiveDoc("<p>pursue detective abstruse</p>");
+  vi.mocked(doc.documentElement.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 62, 90));
+  mockRangeRects(doc, (range) => [
+    new DOMRect(range.startOffset === 0 ? 2 : range.startOffset === 7 ? 26 : 46, 48, 14, 14),
+  ]);
+  injectWordWise(doc, dictionary, 5, []);
+  const widths: Record<string, number> = {
+    "追求; 寻求": 52,
+    追求: 20,
+    "侦探; 侦探的": 28,
+    晦涩难懂: 40,
+  };
+  layoutWordWiseGlosses(doc, { measureText: (text) => widths[text] });
+  expect(renderedGlosses(doc)).toEqual(["追求", "侦探; 侦探的"]);
+  expect(hitTestWordWise(doc, { x: 54, y: 54 })).toBeUndefined();
+  expect(doc.documentElement.hasAttribute("data-ww-ready")).toBe(true);
+});
+
+it("clamps column-two glosses and hides the caret on a split word", () => {
+  const doc = makeLiveDoc("<p>pursue</p>");
+  Object.assign(doc.documentElement.style, {
+    padding: "24px 20px",
+    columnGap: "40px",
+    columnWidth: "400px",
+  });
+  vi.mocked(doc.documentElement.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 880, 600));
+  mockRangeRects(doc, () => [new DOMRect(500, 30, 50, 21), new DOMRect(480, 60, 20, 21)]);
+  injectWordWise(doc, dictionary, 5, []);
+  layoutWordWiseGlosses(doc, { measureText: () => 50 });
+  const overlay = required(overlayFor(doc));
+  expect(overlay.querySelector<HTMLElement>(".readany-wordwise-gloss")?.style.top).toBe("25px");
+  expect(overlay.querySelector<HTMLElement>(".readany-wordwise-caret")?.hidden).toBe(true);
+  expect(doc.documentElement.hasAttribute("data-ww-ready")).toBe(true);
+});
+
+it("clips a long paragraph to three pages, reuses the buffer during swipes, and refills on settle", async () => {
+  stubCustomDictionary();
+  const dictionaryUrl = "https://example.test/layout-buffer.bin";
+  await loadWordWiseDictionary(dictionaryUrl);
+  const outer = document.createElement("div");
+  const shadow = outer.attachShadow({ mode: "closed" });
+  const container = document.createElement("div");
+  const host = document.createElement("div");
+  const frame = document.createElement("iframe");
+  host.append(frame);
+  container.append(host);
+  shadow.append(container);
+  document.body.append(outer);
+  const doc = makeLiveDoc(`<p>${"pursue ".repeat(100)}</p>`);
+  // jsdom does not create a browsing context for iframes in a shadow root.
+  vi.spyOn(required(doc.defaultView), "frameElement", "get").mockReturnValue(frame);
+  const block = required(doc.querySelector("p"));
+  doc.documentElement.style.columnWidth = "100px";
+  vi.spyOn(doc.documentElement, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 100, 600),
+  );
+  const blockBounds = vi
+    .spyOn(block, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 1000, 600));
+  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 600));
+  let frameLeft = -400;
+  const frameRect = () => new DOMRect(frameLeft, 0, 1000, 600);
+  vi.spyOn(frame, "getBoundingClientRect").mockImplementation(frameRect);
+  vi.spyOn(host, "getBoundingClientRect").mockImplementation(frameRect);
+  const { bounds, rects } = mockRangeRects(doc, (range) => {
+    const index = range.startOffset / 7;
+    return [new DOMRect(20 + Math.floor(index / 10) * 100, 30 + (index % 10) * 35, 36, 16)];
+  });
+  const reader = new WordWiseReader("buffer", vi.fn());
+  reader.configure({
+    dictionaryUrl,
+    enabled: true,
+    hintLevel: 5,
+    knownWords: [],
+    aiRefineEnabled: false,
+  });
+  const runFrame = mockLayoutFrame(doc);
+  try {
+    reader.load(0, doc);
+    runFrame();
+    const overlay = required(overlayFor(doc));
+    expect(shadow.getElementById("readany-wordwise-overlay-style")).toBeTruthy();
+    expect(overlay.children).toHaveLength(30);
+    expect(bounds.mock.calls.length).toBeGreaterThan(0);
+    expect(bounds.mock.calls.length).toBeLessThanOrEqual(14);
+    expect(rects).toHaveBeenCalledTimes(30);
+    expect(hitTestWordWise(doc, { x: 425, y: 40 })?.hitArea).toBe("word");
+    const retained = overlay.children[10];
+    blockBounds.mockClear();
+    rects.mockClear();
+    bounds.mockClear();
+    for (const next of [-415, -435, -460, -480, -500]) {
+      frameLeft = next;
+      container.dispatchEvent(new Event("scroll"));
+      if (next === -500) reader.relocate(0);
+      if (next !== -500) runFrame();
+    }
+    expect(rects).not.toHaveBeenCalled();
+    expect(bounds).not.toHaveBeenCalled();
+    expect(blockBounds).not.toHaveBeenCalled();
+    // The last scroll already queued a frame. Relocate must upgrade it to a refill.
+    runFrame();
+    expect(rects).toHaveBeenCalledTimes(30);
+    expect(blockBounds).toHaveBeenCalledTimes(1);
+    expect(Array.from(overlay.children)).toContain(retained);
+    reader.relocate(0);
+    runFrame();
+    expect(rects).toHaveBeenCalledTimes(30);
+    frameLeft = 300;
     layoutWordWiseGlosses(doc);
-    expect(firstGloss.getAttribute("data-ww-gloss")).toBe("追求");
-    expect(first.hasAttribute("data-ww-hidden")).toBe(false);
-    expect(second.hasAttribute("data-ww-hidden")).toBe(false);
-    expect(third.hasAttribute("data-ww-hidden")).toBe(true);
-    expect(doc.documentElement.hasAttribute("data-ww-ready")).toBe(true);
+    expect(blockBounds).toHaveBeenCalledTimes(1);
+    expect(overlay.children).toHaveLength(0);
+    expect(hitTestWordWise(doc, { x: 425, y: 40 })).toBeUndefined();
   } finally {
-    removeWordWise(doc);
-    frame.remove();
+    reader.dispose();
+    outer.remove();
   }
 });
 
-it("clamps column-2 first-line glosses below columnTop so WebKit does not slice them into column 1", () => {
+it("remeasures continuous-scroll content only when the viewport reaches the hysteresis margin", () => {
+  const outer = document.createElement("div");
+  outer.setAttribute("flow", "scrolled");
+  const shadow = outer.attachShadow({ mode: "closed" });
+  const container = document.createElement("div");
+  const host = document.createElement("div");
   const frame = document.createElement("iframe");
-  document.body.append(frame);
-  const doc = required(frame.contentDocument);
+  host.append(frame);
+  container.append(host);
+  shadow.append(container);
+  document.body.append(outer);
+  const doc = makeLiveDoc("<p>pursue</p>");
+  vi.spyOn(required(doc.defaultView), "frameElement", "get").mockReturnValue(frame);
+  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+  let frameTop = 0;
+  const frameRect = () => new DOMRect(0, frameTop, 100, 600);
+  vi.spyOn(frame, "getBoundingClientRect").mockImplementation(frameRect);
+  vi.spyOn(host, "getBoundingClientRect").mockImplementation(frameRect);
+  const blockBounds = vi.mocked(required(doc.querySelector("p")).getBoundingClientRect);
+  const { rects } = mockRangeRects(doc, () => [new DOMRect(20, 85, 36, 16)]);
+  const runFrame = mockLayoutFrame(doc);
   try {
-    doc.body.innerHTML = "<p>pursue</p>";
     injectWordWise(doc, dictionary, 5, []);
-    const win = required(doc.defaultView);
-    vi.spyOn(win, "getComputedStyle").mockReturnValue({
-      paddingLeft: "20px",
-      paddingRight: "20px",
-      paddingTop: "24px",
-      columnGap: "40px",
-      columnWidth: "400px",
-    } as CSSStyleDeclaration);
-    vi.spyOn(doc.documentElement, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 880, 600),
-    );
-    const makeRange = doc.createRange.bind(doc);
-    vi.spyOn(doc, "createRange").mockImplementation(() => {
-      const range = makeRange();
-      Object.defineProperty(range, "getClientRects", {
-        value: () => [new DOMRect(500, 30, 60, 21)],
-      });
-      return range;
-    });
-    const wrapper = required(doc.querySelector<HTMLElement>(".readany-wordwise"));
-    const gloss = required(wrapper.querySelector<HTMLElement>(".readany-wordwise-rt"));
-    vi.spyOn(gloss, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 50, 12));
-    layoutWordWiseGlosses(doc);
-    // columnTop = 24, minTop = 25; idealTop = 30 - 3 - 12 = 15 -> clamped to 25 -> --ww-y = 25 - 0 = 25px
-    expect(gloss.style.getPropertyValue("--ww-y")).toBe("25px");
-    expect(wrapper.style.getPropertyValue("--ww-caret-top")).toBe("4px");
-    expect(doc.documentElement.hasAttribute("data-ww-ready")).toBe(true);
+    runFrame();
+    expect(rects).toHaveBeenCalledTimes(1);
+    rects.mockClear();
+    blockBounds.mockClear();
+    for (const next of [-15, -35, -60, -75]) {
+      frameTop = next;
+      container.dispatchEvent(new Event("scroll"));
+      runFrame();
+    }
+    expect(rects).not.toHaveBeenCalled();
+    expect(blockBounds).not.toHaveBeenCalled();
+    frameTop = -95;
+    container.dispatchEvent(new Event("scroll"));
+    runFrame();
+    expect(rects).toHaveBeenCalledTimes(1);
+    expect(blockBounds).toHaveBeenCalledTimes(1);
   } finally {
     removeWordWise(doc);
-    frame.remove();
+    outer.remove();
+  }
+});
+
+it("invalidates hidden blocks explicitly and remeasures after an image loads", async () => {
+  stubCustomDictionary();
+  const dictionaryUrl = "https://example.test/resource-reflow.bin";
+  await loadWordWiseDictionary(dictionaryUrl);
+  const reader = new WordWiseReader("reflow", vi.fn());
+  reader.configure({
+    dictionaryUrl,
+    enabled: true,
+    hintLevel: 5,
+    knownWords: [],
+    aiRefineEnabled: false,
+  });
+  const doc = makeLiveDoc("<img><p>pursue</p>");
+  const paragraph = required(doc.querySelector("p"));
+  const image = required(doc.querySelector("img"));
+  const blockRect = vi
+    .mocked(paragraph.getBoundingClientRect)
+    .mockImplementation(() =>
+      paragraph.style.display === "none" ? new DOMRect(20, 40, 0, 0) : new DOMRect(0, 20, 400, 200),
+    );
+  let wordTop = 48;
+  const { rects } = mockRangeRects(doc, () => [new DOMRect(20, wordTop, 36, 16)]);
+  const runFrame = mockLayoutFrame(doc);
+  const word = () => reader.hitTest(doc, { x: 25, y: wordTop + 8 });
+  try {
+    reader.load(0, doc);
+    runFrame();
+    expect(word()?.hitArea).toBe("word");
+    paragraph.style.display = "none";
+    rects.mockClear();
+    reader.invalidate(doc);
+    runFrame();
+    expect(rects).not.toHaveBeenCalled();
+    expect(overlayFor(doc)?.children).toHaveLength(0);
+    expect(word()).toBeUndefined();
+
+    paragraph.style.display = "";
+    wordTop = 100;
+    image.dispatchEvent(new Event("load"));
+    runFrame();
+    expect(word()?.hitArea).toBe("word");
+    expect(rects).toHaveBeenCalledTimes(1);
+
+    wordTop = 160;
+    blockRect.mockClear();
+    image.dispatchEvent(new Event("load"));
+    runFrame();
+    expect(word()?.hitArea).toBe("word");
+    expect(blockRect).toHaveBeenCalledTimes(1);
+  } finally {
+    reader.dispose();
+  }
+});
+
+it("presets a cold section and injects the next section synchronously from the validated dictionary cache", async () => {
+  const dictionaryUrl = "https://example.test/cold-cache.bin";
+  let resolveFetch!: (response: Response) => void;
+  const fetch = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  const reader = new WordWiseReader("cold", vi.fn());
+  reader.setLineHeight(2.8);
+  reader.configure({
+    enabled: true,
+    hintLevel: 5,
+    knownWords: [],
+    aiRefineEnabled: false,
+    dictionaryUrl,
+  });
+  const first = makeLiveDoc("<p>They pursue it.</p>");
+  reader.load(0, first);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(first.getElementById("readany-wordwise-style")?.textContent).toContain(
+    "--ww-reader-line-height: 2.8",
+  );
+  expect(overlayFor(first)).toBeNull();
+  resolveFetch(new Response(new Uint8Array(gzipSync(JSON.stringify(dictionary)))));
+  const loaded = await loadWordWiseDictionary(dictionaryUrl);
+  expect(getLoadedWordWiseDictionary(dictionaryUrl)).toBe(loaded);
+  const adjacent = makeLiveDoc("<p>They pursue it.</p>");
+  reader.load(1, adjacent);
+  expect(overlayFor(adjacent)).toBeTruthy();
+  expect(renderedGlosses(adjacent)).toEqual(["追求; 寻求"]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  reader.dispose();
+});
+
+it("rescans detached text before a layout cache hit and versions both automatic and explicit Ruby refreshes", async () => {
+  stubCustomDictionary();
+  const dictionaryUrl = "https://example.test/ruby-refresh.bin";
+  await loadWordWiseDictionary(dictionaryUrl);
+  const chapters: WordWiseChapter[] = [];
+  const reader = new WordWiseReader("ruby", (chapter) => {
+    if (chapter) chapters.push(chapter);
+  });
+  reader.configure({
+    enabled: true,
+    hintLevel: 5,
+    knownWords: [],
+    aiRefineEnabled: true,
+    dictionaryUrl,
+  });
+  const doc = makeLiveDoc("<p>pursue</p>");
+  reader.load(0, doc);
+  reader.relocate(0);
+  expect(glossAt(doc, "pursue")?.lemma).toBe("pursue");
+  await vi.waitFor(() => expect(chapters).toHaveLength(1));
+  const paragraph = required(doc.querySelector("p"));
+  const initialText = paragraph.firstChild;
+  paragraph.innerHTML = "detective<ruby>字<rt>zì</rt></ruby>abstruse";
+  expect(initialText?.isConnected).toBe(false);
+  layoutWordWiseGlosses(doc);
+  expect(reader.hitTest(doc, pointFor(doc, "detective"))?.tap.lemma).toBe("detective");
+  await vi.waitFor(() => expect(chapters).toHaveLength(2));
+  expect(chapters[1].docVersion).toBeGreaterThan(chapters[0].docVersion);
+  expect(chapters[1].occurrences.map(({ word }) => word)).toEqual(["detective", "abstruse"]);
+  reader.apply(chapters[0], { "0": "stale" });
+  expect(glossAt(doc, "detective")?.aiGloss).toBeUndefined();
+
+  paragraph.textContent = "tormented";
+  reader.refresh(doc);
+  expect(glossAt(doc, "tormented")?.lemma).toBe("torment");
+  await vi.waitFor(() => expect(chapters).toHaveLength(3));
+  expect(chapters[2].docVersion).toBeGreaterThan(chapters[1].docVersion);
+  reader.apply(chapters[1], { "0": "stale" });
+  expect(glossAt(doc, "tormented")?.aiGloss).toBeUndefined();
+  reader.apply(chapters[2], { "0": "语境释义" });
+  expect(glossAt(doc, "tormented")?.aiGloss).toBe("语境释义");
+  reader.dispose();
+});
+
+interface TestPaginator extends HTMLElement {
+  containerPosition: number;
+  atStart: boolean;
+  atEnd: boolean;
+  open(book: { sections: { load(): string }[] }): void;
+  goTo(target: { index: number; anchor: number }): Promise<void>;
+  scrollToAnchor(anchor: number, select?: boolean, smooth?: boolean): Promise<void>;
+  render(): void;
+  next(): Promise<void>;
+  prev(): Promise<void>;
+  snap(vx: number, vy: number, dx: number, dy: number, dt: number): void;
+  destroy(): void;
+}
+
+async function openTestPaginator() {
+  vi.stubGlobal("matchMedia", () => ({ addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+    },
+  );
+  vi.stubGlobal("visualViewport", { scale: 1 });
+  const attachShadow = HTMLElement.prototype.attachShadow;
+  vi.spyOn(HTMLElement.prototype, "attachShadow").mockImplementation(function (
+    this: HTMLElement,
+    init,
+  ) {
+    return attachShadow.call(this, { ...init, mode: "open" });
+  });
+  const paginator = document.createElement("foliate-paginator") as TestPaginator;
+  paginator.setAttribute("no-preload", "");
+  paginator.setAttribute("no-background", "");
+  paginator.setAttribute("flow", "paginated");
+  const root = required(paginator.shadowRoot);
+  const container = required(root.getElementById("container"));
+  const top = required(root.getElementById("top"));
+  for (const [name, value] of Object.entries({
+    "--_max-inline-size": "100px",
+    "--_max-column-count-spread": "1",
+    "--_gap": "0%",
+    "--_margin-top": "0px",
+    "--_margin-bottom": "0px",
+    "--_margin-left": "0px",
+    "--_margin-right": "0px",
+  }))
+    top.style.setProperty(name, value);
+  const page = new DOMRect(0, 0, 100, 150);
+  vi.spyOn(paginator, "getBoundingClientRect").mockReturnValue(page);
+  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(page);
+  mockRangeRects(document, () => [new DOMRect(0, 0, 300, 100)]);
+  document.body.append(paginator);
+  const chapter = "about:blank";
+  paginator.open({ sections: [{ load: () => chapter }] });
+  paginator.addEventListener("load", (event) => {
+    const { doc } = (event as CustomEvent<{ doc: Document }>).detail;
+    Object.defineProperty(doc, "fonts", { value: { ready: Promise.resolve() } });
+    vi.spyOn(doc.documentElement, "getBoundingClientRect").mockReturnValue(page);
+    vi.spyOn(required(doc.querySelector("p")), "getBoundingClientRect").mockReturnValue(
+      new DOMRect(10, 0, 70, 40),
+    );
+    const host = required(doc.defaultView?.frameElement?.parentElement);
+    vi.spyOn(host, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, Number.parseFloat(host.style.width), 150),
+    );
+  });
+  try {
+    const fixtureDocument = makeLiveDoc("<p>pursue</p>");
+    const opening = paginator.goTo({ index: 0, anchor: 0 });
+    await vi.waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
+    const frame = required(container.querySelector("iframe"));
+    vi.spyOn(frame, "contentDocument", "get").mockReturnValue(fixtureDocument);
+    vi.spyOn(required(fixtureDocument.defaultView), "frameElement", "get").mockReturnValue(frame);
+    frame.dispatchEvent(new Event("load"));
+    await opening;
+    return { paginator, container, view: required(frame.parentElement) };
+  } catch (error) {
+    paginator.destroy();
+    paginator.remove();
+    throw error;
+  }
+}
+
+it("restores pagination drift while preserving page bounds and the pending touch snap", async () => {
+  const { paginator, container } = await openTestPaginator();
+  const scroll = () => container.dispatchEvent(new Event("scroll"));
+  const touch = (type: string, screenX: number) => {
+    const event = new Event(type, { cancelable: true });
+    const touches = [{ screenX, screenY: 50 }];
+    Object.assign(event, { touches, changedTouches: touches });
+    paginator.dispatchEvent(event);
+  };
+  try {
+    expect(paginator.atStart).toBe(true);
+    await paginator.next();
+    paginator.scrollBy(-30, 0);
+    expect(paginator.containerPosition).toBe(70);
+    scroll();
+    expect(paginator.containerPosition).toBe(100);
+    await paginator.next();
+    expect(paginator.atEnd).toBe(true);
+    paginator.scrollBy(30, 0);
+    expect(paginator.containerPosition).toBe(200);
+    await paginator.prev();
+    paginator.scrollBy(30, 0);
+    expect(paginator.containerPosition).toBe(130);
+    scroll();
+    expect(paginator.containerPosition).toBe(100);
+
+    let snapFrame: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      snapFrame = callback;
+      return 1;
+    });
+    const snap = vi.spyOn(paginator, "snap").mockImplementation(() => {
+      void paginator.scrollToAnchor(0.5);
+    });
+    paginator.setAttribute("animated", "");
+    touch("touchstart", 80);
+    touch("touchmove", 55);
+    const dragged = paginator.containerPosition;
+    expect(dragged).toBe(125);
+    scroll();
+    expect(paginator.containerPosition).toBe(dragged);
+    touch("touchend", 55);
+    scroll();
+    expect(paginator.containerPosition).toBe(dragged);
+    expect(snap).not.toHaveBeenCalled();
+    required(snapFrame)(16);
+    expect(snap).toHaveBeenCalledTimes(1);
+    paginator.containerPosition = 122;
+    scroll();
+    expect(paginator.containerPosition).toBe(100);
+  } finally {
+    paginator.destroy();
+    paginator.remove();
+  }
+});
+
+it.each([false, true])(
+  "uses the browser-clamped position at the last page (animated=%s)",
+  async (animated) => {
+    const { paginator, container, view } = await openTestPaginator();
+    let scrollLeft = 0;
+    const writeScroll = vi.fn((value: number) => {
+      scrollLeft = Math.min(186, value);
+    });
+    Object.defineProperty(container, "scrollLeft", { get: () => scrollLeft, set: writeScroll });
+    try {
+      if (animated) paginator.setAttribute("animated", "");
+      const turn = paginator.scrollToAnchor(1, false, animated);
+      if (animated) {
+        const transition = new Event("transitionend");
+        Object.defineProperty(transition, "propertyName", { value: "transform" });
+        view.dispatchEvent(transition);
+      }
+      await turn;
+      expect(paginator.containerPosition).toBe(186);
+      expect(paginator.atEnd).toBe(true);
+      writeScroll.mockClear();
+      container.dispatchEvent(new Event("scroll"));
+      expect(writeScroll).not.toHaveBeenCalled();
+      container.scrollLeft = 140;
+      container.dispatchEvent(new Event("scroll"));
+      expect(writeScroll).toHaveBeenLastCalledWith(186);
+      expect(paginator.containerPosition).toBe(186);
+    } finally {
+      paginator.destroy();
+      paginator.remove();
+    }
+  },
+);
+
+it("drops the old scroll expectation when switching from continuous scrolling to pagination", async () => {
+  const { paginator, container } = await openTestPaginator();
+  try {
+    await paginator.scrollToAnchor(1);
+    expect(paginator.containerPosition).toBe(200);
+    paginator.setAttribute("flow", "scrolled");
+    paginator.containerPosition = 67;
+    container.dispatchEvent(new Event("scroll"));
+    expect(paginator.containerPosition).toBe(67);
+    // An event may arrive before the new paginated layout has set an anchor.
+    const render = vi.spyOn(paginator, "render").mockImplementation(() => {
+      container.scrollLeft = 32;
+      container.dispatchEvent(new Event("scroll"));
+      expect(container.scrollLeft).toBe(32);
+    });
+    paginator.setAttribute("flow", "paginated");
+    expect(render).toHaveBeenCalledTimes(1);
+    render.mockRestore();
+    paginator.render();
+    await paginator.scrollToAnchor(0.5);
+    container.scrollLeft = 32;
+    container.dispatchEvent(new Event("scroll"));
+    expect(paginator.containerPosition).toBe(100);
+  } finally {
+    paginator.destroy();
+    paginator.remove();
   }
 });
 

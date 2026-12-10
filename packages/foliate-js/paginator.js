@@ -534,6 +534,7 @@ class View {
     scrolled({ width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth }) {
         const vertical = this.#vertical
         const doc = this.document
+        doc.documentElement.removeAttribute('data-ww-column-layout')
         setStylesImportant(doc.documentElement, {
             'box-sizing': 'border-box',
             'column-width': 'auto',
@@ -574,6 +575,8 @@ class View {
         this.#columnCount = columnCount || 1
 
         const doc = this.document
+        if (doc.documentElement.hasAttribute('data-readany-wordwise'))
+            doc.documentElement.setAttribute('data-ww-column-layout', '')
         const horizontalColumnGap = columnCount > 1 ? (marginLeft + marginRight) / 4 + gap / 2 : (marginLeft + marginRight) / 2 + gap
         const sidePaddingLeft = columnCount > 1 ? marginLeft / 4 + gap / 4 : marginLeft / 2 + gap / 2
         const sidePaddingRight = columnCount > 1 ? marginRight / 4 + gap / 4 : marginRight / 2 + gap / 2
@@ -978,6 +981,8 @@ export class Paginator extends HTMLElement {
     #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
     #mediaQueryListener
     #scrollBounds
+    #expectedScrollPosition = null
+    #pendingSnap = false
     #touchState
     #touchScrolled
     #scrollInertiaFrame = null
@@ -1179,6 +1184,14 @@ export class Paginator extends HTMLElement {
             }
         }, 250)
         this.#container.addEventListener('scroll', () => {
+            if (!this.scrolled && !this.#isAnimating && !this.#touchScrolled
+                && !this.#pendingSnap && !this.#stabilizing && !this.#filling) {
+                const expected = this.#expectedScrollPosition
+                if (typeof expected === 'number' && Math.abs(this.containerPosition - expected) > 1) {
+                    this.containerPosition = expected
+                    return
+                }
+            }
             if (!this.#isAnimating) this.dispatchEvent(new Event('scroll'))
             // Keep the per-view backgrounds glued to the content while a swipe
             // drag scrolls the container (no animation runs then). During the
@@ -1658,6 +1671,7 @@ export class Paginator extends HTMLElement {
     attributeChangedCallback(name, _, value) {
         switch (name) {
             case 'flow':
+                this.#expectedScrollPosition = null
                 this.render()
                 break
             case 'gap':
@@ -1702,6 +1716,7 @@ export class Paginator extends HTMLElement {
         }
     }
     open(book) {
+        this.#expectedScrollPosition = null
         this.bookDir = book.dir
         this.sections = book.sections
         book.transformTarget?.addEventListener('data', ({ detail }) => {
@@ -1777,6 +1792,7 @@ export class Paginator extends HTMLElement {
         this.sections[index]?.unload?.()
     }
     #destroyAllViews() {
+        this.#expectedScrollPosition = null
         for (const [index] of this.#views) this.#destroyView(index)
     }
     #clearViewsExcept(keepIndices) {
@@ -2000,6 +2016,7 @@ export class Paginator extends HTMLElement {
         return layout
     }
     render() {
+        if (this.scrolled) this.#expectedScrollPosition = null
         if (this.#views.size === 0) return
         const primaryView = this.#primaryView
         if (!primaryView) return
@@ -2153,6 +2170,7 @@ export class Paginator extends HTMLElement {
         this.#scrollToPage(page, 'snap')
     }
     #onTouchStart(e) {
+        this.#pendingSnap = false
         this.#cancelScrollInertia()
         if (this.#navigationLocked) return
         const contents = this.getContents?.() ?? []
@@ -2292,25 +2310,30 @@ export class Paginator extends HTMLElement {
         // }
 
         if (!this.#touchScrolled) return
+        this.#pendingSnap = !this.scrolled && !this.#navigationLocked && !this.hasAttribute('no-swipe')
         this.#touchScrolled = false
         if (this.scrolled) {
             if (!this.#navigationLocked) this.#startScrollInertia(this.#touchState)
             return
         }
-        if (this.#navigationLocked) return
-        if (this.hasAttribute('no-swipe')) return
+        if (!this.#pendingSnap) return
+        const state = this.#touchState
 
         // XXX: Firefox seems to report scale as 1... sometimes...?
         // at this point I'm basically throwing `requestAnimationFrame` at
         // anything that doesn't work
         requestAnimationFrame(() => {
-            if (globalThis.visualViewport.scale === 1) {
-                const { vx, vy, dx, dy, dt } = this.#touchState
+            const pending = this.#pendingSnap && state === this.#touchState
+            if (state !== this.#touchState) return
+            this.#pendingSnap = false
+            if (pending && globalThis.visualViewport.scale === 1) {
+                const { vx, vy, dx, dy, dt } = state
                 this.snap(vx, vy, dx, dy, dt)
             }
         })
     }
     #onTouchCancel() {
+        this.#pendingSnap = false
         this.#cancelScrollInertia()
         this.#touchState = null
         this.#touchScrolled = false
@@ -2419,6 +2442,7 @@ export class Paginator extends HTMLElement {
         this.#cancelScrollInertia()
         const { size } = this
         if (this.containerPosition === offset) {
+            this.#expectedScrollPosition = this.scrolled ? null : this.containerPosition
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
             return
@@ -2428,19 +2452,33 @@ export class Paginator extends HTMLElement {
         if ((reason === 'snap' || smooth) && this.hasAttribute('animated') && !this.hasAttribute('eink')) {
             const startPosition = this.containerPosition
             this.#isAnimating = true
+            const finish = () => {
+                this.containerPosition = offset
+                this.#expectedScrollPosition = this.scrolled ? null : this.containerPosition
+                this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                this.#isAnimating = false
+                this.#afterScroll(reason)
+            }
             // For a large section the CSS-transform animation blocks the UI while
             // Blink composites the oversized layer; animate the native scroll
             // offset instead (incremental/tiled, like a swipe), keeping the
             // per-page backgrounds synced each frame.
-            if (this.#renderedViewSize > RAF_ANIMATE_SCROLL_THRESHOLD) {
+            const isAndroid = /Android/i.test(navigator.userAgent)
+            const side = this.sideProp
+            let renderedViewSize = 0
+            let maxViewSize = 0
+            for (const view of this.#views.values()) {
+                const viewSize = view.element.getBoundingClientRect()[side]
+                renderedViewSize += viewSize
+                maxViewSize = Math.max(maxViewSize, viewSize)
+            }
+            const exceedsAndroidLayerLimit = isAndroid
+                && maxViewSize * Math.max(1, globalThis.devicePixelRatio || 1) > RAF_ANIMATE_SCROLL_THRESHOLD
+            if (renderedViewSize > RAF_ANIMATE_SCROLL_THRESHOLD || exceedsAndroidLayerLimit) {
                 return rafAnimateScroll(startPosition, offset, 300, easeOutQuad, x => {
                     this.#container[this.scrollProp] = x
                     if (!this.scrolled) this.#replaceBackground()
-                }).then(() => {
-                    this.#isAnimating = false
-                    this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-                    this.#afterScroll(reason)
-                })
+                }).then(finish)
             }
             // Slide the per-view backgrounds in lockstep with the content. The
             // content animates via a transform on each view; we re-sync the
@@ -2469,13 +2507,11 @@ export class Paginator extends HTMLElement {
                 startPosition,
                 offset,
                 300,
-            ).then(() => {
-                this.#isAnimating = false
-                this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-                this.#afterScroll(reason)
-            })
+            ).then(finish)
         } else {
+            this.#expectedScrollPosition = null
             this.containerPosition = offset
+            if (!this.scrolled) this.#expectedScrollPosition = this.containerPosition
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
             this.#afterScroll(reason)
         }
