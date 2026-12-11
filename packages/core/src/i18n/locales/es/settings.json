@@ -78,7 +78,7 @@
     "volumeButtonsPageTurn": "Botones de volumen cambian página",
     "volumeButtonsPageTurnDesc": "Durante la lectura, los botones de volumen pasan página",
     "smoothReading": "Lectura fluida",
-    "smoothReadingDesc": "Activa la animación de transición de página y la inercia de desplazamiento. Desactívelo para mejor rendimiento en dispositivos básicos",
+    "smoothReadingDesc": "Activa las animaciones al pasar de página y al tocar para desplazarte",
     "followSystemFontScale": "Seguir escala de fuente del sistema",
     "followSystemFontScaleDesc": "Escalar automáticamente según el tamaño de fuente de accesibilidad del SO",
     "fixedLayoutNotice": "PDF es un formato de diseño fijo. Los ajustes de fuente y diseño no están disponibles.",

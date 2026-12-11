@@ -19,21 +19,21 @@ const debounce = (f, wait, immediate) => {
 // Transforms ALL children of the container so multi-view layouts
 // animate as a unified whole. Extra elements (e.g. background) are
 // also transformed so they slide in sync with the content.
-const cssAnimateScroll = (element, scrollProp, startValue, endValue, duration, extraElements = []) => new Promise(resolve => {
+const cssAnimateScroll = (element, scrollProp, anim, duration, extraElements = []) => new Promise(resolve => {
     if (document.hidden) {
-        element[scrollProp] = endValue
+        element[scrollProp] = anim.end
         return resolve()
     }
 
     const children = [...element.children]
     if (!children.length) {
-        element[scrollProp] = endValue
+        element[scrollProp] = anim.end
         return resolve()
     }
 
     const allElements = [...children, ...extraElements]
     const isHorizontal = scrollProp === 'scrollLeft'
-    const delta = endValue - startValue
+    const delta = anim.end - anim.start
     const transformProp = isHorizontal ? 'translateX' : 'translateY'
 
     // Prepare all elements for animation
@@ -64,7 +64,7 @@ const cssAnimateScroll = (element, scrollProp, startValue, endValue, duration, e
         }
 
         // Apply final scroll position
-        element[scrollProp] = endValue
+        element[scrollProp] = anim.end
         resolve()
     }
 
@@ -88,21 +88,21 @@ const easeOutQuad = x => 1 - (1 - x) * (1 - x)
 // CSS-transform animate, this never composites the whole section as a
 // single layer, so it doesn't block when the section exceeds the GPU texture
 // limit — it just changes scroll offset each frame (incremental/tiled).
-const rafAnimateScroll = (a, b, duration, ease, render) => new Promise(resolve => {
+const rafAnimateScroll = (anim, duration, ease, render) => new Promise(resolve => {
     let start
     const step = now => {
         if (document.hidden) {
-            render(lerp(a, b, 1))
+            render(anim.end)
             return resolve()
         }
         start ??= now
         const fraction = Math.min(1, (now - start) / duration)
-        render(lerp(a, b, ease(fraction)))
+        render(lerp(anim.start, anim.end, ease(fraction)))
         if (fraction < 1) requestAnimationFrame(step)
         else resolve()
     }
     if (document.hidden) {
-        render(lerp(a, b, 1))
+        render(anim.end)
         return resolve()
     }
     requestAnimationFrame(step)
@@ -400,11 +400,15 @@ class View {
     #column = true
     #size
     #columnCount = 1
-    #layout = {}
+    #layout = null
     #contentPages = 0
     #bgImageSize = null
+    #readyToRender = false
+    #lastExpandedSize = null
+    #redrawFrame = null
+    #destroyed = false
     fontReady = Promise.resolve()
-    constructor({ container, onExpand }) {
+    constructor({ container, onExpand, initialZeroSize }) {
         this.container = container
         this.onExpand = onExpand
         this.#iframe.setAttribute('part', 'filter')
@@ -419,6 +423,10 @@ class View {
             justifyContent: 'flex-start',
             alignItems: 'center',
         })
+        if (initialZeroSize) {
+            this.#element.style[container.sideProp] = '0px'
+            this.#lastExpandedSize = 0
+        }
         Object.assign(this.#iframe.style, {
             overflow: 'hidden',
             border: '0',
@@ -497,7 +505,7 @@ class View {
                 // Awaiting the background image yields control, so the view may
                 // have been torn down or reloaded meanwhile — don't render into
                 // a stale document.
-                if (this.document !== doc) return resolve()
+                if (this.#destroyed || this.document !== doc) return resolve()
                 this.#iframe.style.display = 'none'
 
                 this.#vertical = vertical
@@ -505,6 +513,7 @@ class View {
 
                 this.#contentRange.selectNodeContents(doc.body)
                 const layout = beforeRender?.({ vertical, rtl })
+                this.#readyToRender = !!layout
                 this.#iframe.style.display = 'block'
                 this.render(layout)
                 bgRendered = true
@@ -525,7 +534,7 @@ class View {
         })
     }
     render(layout) {
-        if (!layout || !this.document?.documentElement) return
+        if (!this.#readyToRender || !layout || !this.document?.documentElement) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
         if (this.#column) this.columnize(layout)
@@ -720,9 +729,10 @@ class View {
         return 1.0
     }
     expand() {
-        if (!this.document?.documentElement) return
+        if (this.#destroyed || !this.#layout || !this.document?.documentElement) return
         const { documentElement } = this.document
         if (this.#column) {
+            this.#lastExpandedSize = null
             const side = this.#vertical ? 'height' : 'width'
             const otherSide = this.#vertical ? 'width' : 'height'
             const contentRect = this.#contentRange.getBoundingClientRect()
@@ -751,8 +761,10 @@ class View {
                 this.#overlayer.element.style.left = '0'
                 this.#overlayer.element.style.top = '0'
                 this.#overlayer.element.style[side] = `${expandedSize}px`
+                this.#overlayer.element.style[otherSide] = '100%'
                 this.#overlayer.redraw()
             }
+            this.onExpand()
         } else {
             const side = this.#vertical ? 'width' : 'height'
             const otherSide = this.#vertical ? 'height' : 'width'
@@ -770,24 +782,38 @@ class View {
                     expandedSize = Math.max(expandedSize, scaledSize)
                 }
             }
-            this.#element.style.padding = '0'
-            this.#iframe.style[side] = `${expandedSize}px`
-            this.#element.style[side] = `${expandedSize}px`
-            this.#iframe.style[otherSide] = '100%'
-            this.#element.style[otherSide] = '100%'
-            if (this.#overlayer) {
-                this.#overlayer.element.style.margin = '0'
-                this.#overlayer.element.style.left = '0'
-                this.#overlayer.element.style.top = '0'
-                this.#overlayer.element.style[side] = `${expandedSize}px`
-                this.#overlayer.redraw()
+            if (this.#lastExpandedSize === null
+                || Math.abs(expandedSize - this.#lastExpandedSize) >= 0.5) {
+                const prevSize = this.#lastExpandedSize ?? this.#element.getBoundingClientRect()[side]
+                this.onExpand({ prevSize, newSize: expandedSize, applySize: () => {
+                    this.#lastExpandedSize = expandedSize
+                    this.#element.style.padding = '0'
+                    this.#iframe.style[side] = `${expandedSize}px`
+                    this.#element.style[side] = `${expandedSize}px`
+                    this.#iframe.style[otherSide] = '100%'
+                    this.#element.style[otherSide] = '100%'
+                    if (this.#overlayer) {
+                        this.#overlayer.element.style[side] = `${expandedSize}px`
+                        this.#overlayer.element.style[otherSide] = '100%'
+                    }
+                } })
             }
+            this.#scheduleOverlayerRedraw()
         }
-        this.onExpand()
+    }
+    #scheduleOverlayerRedraw() {
+        if (!this.#overlayer || this.#redrawFrame !== null) return
+        this.#redrawFrame = requestAnimationFrame(() => {
+            this.#redrawFrame = null
+            this.#overlayer.redraw()
+        })
     }
     set overlayer(overlayer) {
         this.#overlayer = overlayer
         this.#element.append(overlayer.element)
+        if (!this.#column && this.#lastExpandedSize !== null) {
+            overlayer.element.style[this.#vertical ? 'width' : 'height'] = `${this.#lastExpandedSize}px`
+        }
     }
     get overlayer() {
         return this.#overlayer
@@ -947,6 +973,8 @@ class View {
             this.#overlayer.clearHole()
     }
     destroy() {
+        this.#destroyed = true
+        if (this.#redrawFrame !== null) cancelAnimationFrame(this.#redrawFrame)
         if (this.document?.body) this.#observer.unobserve(this.document.body)
         this.destroyLoupe()
     }
@@ -983,16 +1011,20 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #expectedScrollPosition = null
     #pendingSnap = false
+    #isTouching = false
     #touchState
     #touchScrolled
     #scrollInertiaFrame = null
     #scrollInertiaToken = 0
+    #preloadFrame = null
     #visibilityHandler = () => {
         if (document.hidden) this.#cancelScrollInertia()
     }
     #lastVisibleRange
     #scrollLocked = false
-    #isAnimating = false
+    #scrollAnimation = null
+    #debouncedScroll
+    #pendingBeforeTrim = false
     #filling = false // true while #fillVisibleArea is running
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
     #stabilizing = false // true while #display is stabilizing layout
@@ -1080,7 +1112,10 @@ export class Paginator extends HTMLElement {
             grid-column: 2 / 5;
             grid-row: 1 / -1;
             overflow: auto;
-            overflow-anchor: auto;
+            overflow-anchor: none;
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior: contain;
+            touch-action: pan-y pinch-zoom;
             flex-direction: column;
             background: var(--_scrollbar-track-bg, transparent);
             scrollbar-width: none;
@@ -1121,6 +1156,7 @@ export class Paginator extends HTMLElement {
         }
         :host([flow="scrolled"]) #container.vertical {
             flex-direction: row;
+            touch-action: pan-x pinch-zoom;
         }
         #header {
             grid-column: 3 / 4;
@@ -1170,15 +1206,14 @@ export class Paginator extends HTMLElement {
 
         this.#observer.observe(this.#container)
         document.addEventListener('visibilitychange', this.#visibilityHandler)
-        const debouncedScroll = debounce(() => {
+        this.#debouncedScroll = debounce(() => {
             if (this.scrolled && !this.#isAnimating) {
                 // Skip entirely while stabilizing — preserve #justAnchored
                 // so the first post-stabilization fire still sees it.
                 if (this.#stabilizing) return
                 if (this.#justAnchored) this.#justAnchored = false
                 else this.#afterScroll('scroll')
-                // Backward preloading is handled eagerly in the (non-debounced)
-                // scroll listener below, mirroring the forward buffer.
+                // Preloading is handled separately on animation frames.
             } else if (!this.scrolled) {
               this.#afterScroll('container-scroll')
             }
@@ -1198,69 +1233,18 @@ export class Paginator extends HTMLElement {
             // snap animation #isAnimating is set and the destination background
             // is already in place, so the rebuild is skipped.
             if (!this.scrolled && !this.#isAnimating) this.#replaceBackground()
-            // Preload forward when fewer than minPages ahead
-            if (!this.noPreload && !this.noContinuousScroll && !this.#filling && !this.#stabilizing) {
-                const minPages = 5
-                const pagesAhead = this.size > 0
-                    ? Math.floor((this.#renderedViewSize - this.#renderedEnd) / this.size)
-                    : 0
-                if (pagesAhead < minPages) {
-                    const sorted = this.#sortedViews
-                    const lastIndex = sorted[sorted.length - 1]?.[0]
-                    if (lastIndex != null) {
-                        const nextIdx = this.#adjacentIndex(1, lastIndex)
-                        if (nextIdx != null && !this.#views.has(nextIdx) && this.#isSameDirection(nextIdx)) {
-                            this.#filling = true
-                            this.#loadAdjacentSection(nextIdx)
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
-                        }
-                    }
-                }
-            }
-            // Preload backward when fewer than minPages behind, mirroring the
-            // forward buffer so scrolling up never dead-ends at the top with the
-            // previous section unloaded (readest/readest#4112). The
-            // #loadAdjacentSection scroll compensation keeps the viewport
-            // anchored as the section is inserted above.
-            if (this.scrolled && !this.noPreload && !this.noContinuousScroll
+            if (this.#preloadFrame === null && !this.noPreload && !this.noContinuousScroll
                 && !this.#filling && !this.#stabilizing) {
-                const minPages = 5
-                const pagesBehind = this.size > 0
-                    ? Math.floor(this.#renderedStart / this.size)
-                    : 0
-                if (pagesBehind < minPages) {
-                    const sorted = this.#sortedViews
-                    const firstIndex = sorted[0]?.[0]
-                    if (firstIndex != null) {
-                        const prevIdx = this.#adjacentIndex(-1, firstIndex)
-                        if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
-                            this.#filling = true
-                            this.#loadAdjacentSection(prevIdx)
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
-                        }
-                    }
-                }
+                this.#preloadFrame = requestAnimationFrame(() => {
+                    this.#preloadFrame = null
+                    this.#checkScrollPreload()
+                })
             }
-            debouncedScroll()
+            this.#debouncedScroll()
         })
 
-        const opts = { passive: false }
-        this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
-        this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
-        this.addEventListener('touchend', this.#onTouchEnd.bind(this))
-        this.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
-        this.addEventListener('load', ({ detail: { doc } }) => {
-            doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
-            doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
-            doc.addEventListener('touchend', this.#onTouchEnd.bind(this))
-            doc.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
-        })
+        this.#syncTouchListeners()
+        this.addEventListener('load', ({ detail: { doc } }) => this.#bindDocTouchListeners(doc))
 
         this.addEventListener('relocate', ({ detail }) => {
             if (detail.reason === 'selection') setSelectionTo(this.#anchor, 0)
@@ -1647,7 +1631,7 @@ export class Paginator extends HTMLElement {
         return this.#primaryIndex
     }
     setAttribute(name, value) {
-        if (name === 'flow') this.#cancelScrollInertia()
+        if (name === 'flow' && this.getAttribute(name) === String(value)) return
         // The scrolled-mode scroll handler is debounced, so #anchor and
         // #primaryIndex can lag behind the user's actual viewport by up to
         // ~250ms. Toggling out of scrolled mode within that window made
@@ -1663,15 +1647,28 @@ export class Paginator extends HTMLElement {
         }
         super.setAttribute(name, value)
     }
+    removeAttribute(name) {
+        if (name === 'flow' && this.scrolled && this.#views.size > 0)
+            this.#flushScrolledState()
+        super.removeAttribute(name)
+    }
     #flushScrolledState() {
         if (this.#views.size > 1) this.#detectPrimaryView()
         const result = this.#getVisibleRange()
-        if (result?.range && !result.range.collapsed) this.#anchor = result.range
+        if (result?.range && !result.range.collapsed) {
+            if (result.index != null && result.index !== this.#primaryIndex) {
+                this.#primaryIndex = result.index
+                this.#syncA11y()
+            }
+            this.#anchor = result.range
+        }
     }
-    attributeChangedCallback(name, _, value) {
+    attributeChangedCallback(name, oldValue, value) {
+        if (oldValue === value) return
         switch (name) {
             case 'flow':
                 this.#expectedScrollPosition = null
+                this.#syncTouchListeners()
                 this.render()
                 break
             case 'gap':
@@ -1704,6 +1701,7 @@ export class Paginator extends HTMLElement {
                 this.render()
                 break
             case 'no-continuous-scroll':
+                this.#syncTouchListeners()
                 if (this.noContinuousScroll) {
                     for (const [i] of this.#views) {
                         if (i !== this.#primaryIndex) this.#destroyView(i)
@@ -1734,7 +1732,7 @@ export class Paginator extends HTMLElement {
                     `break-${x}: ${y ?? ''}column`))
         })
     }
-    #createView(index) {
+    #createView(index, { initialZeroSize = false } = {}) {
         // Destroy existing view for this index if any
         const existing = this.#views.get(index)
         if (existing) {
@@ -1744,7 +1742,24 @@ export class Paginator extends HTMLElement {
         }
         const view = new View({
             container: this,
-            onExpand: () => {
+            initialZeroSize,
+            onExpand: change => {
+                if (change) {
+                    const { prevSize, newSize, applySize } = change
+                    const posBefore = this.containerPosition
+                    const beforeViewport = this.scrolled && newSize !== prevSize
+                        && this.#getViewOffset(index) + prevSize <= this.#renderedStart + 1
+                    applySize()
+                    if (beforeViewport) {
+                        const delta = (this.#vertical ? -1 : 1) * (newSize - prevSize)
+                        this.containerPosition = posBefore + delta
+                        if (this.#scrollAnimation) {
+                            this.#scrollAnimation.start += delta
+                            this.#scrollAnimation.end += delta
+                        }
+                    }
+                    return
+                }
                 // Only the primary view's resize should adjust scroll;
                 // non-primary views (preloaded/adjacent) must not scroll
                 if (this.#filling || this.#stabilizing || this.scrolled) return
@@ -2018,6 +2033,8 @@ export class Paginator extends HTMLElement {
     render() {
         if (this.scrolled) this.#expectedScrollPosition = null
         if (this.#views.size === 0) return
+        if (this.scrolled && !this.#stabilizing && this.#lastLayout?.flow === 'scrolled')
+            this.#flushScrolledState()
         const primaryView = this.#primaryView
         if (!primaryView) return
         this.#stabilizing = true
@@ -2090,6 +2107,37 @@ export class Paginator extends HTMLElement {
     }
     get containerPosition() {
         return this.#container[this.scrollProp]
+    }
+    get #scrollDimensions() {
+        const container = this.#container
+        return this.scrollProp === 'scrollLeft'
+            ? { extent: container.scrollWidth, viewport: container.clientWidth }
+            : { extent: container.scrollHeight, viewport: container.clientHeight }
+    }
+    #checkScrollPreload() {
+        if (this.noPreload || this.noContinuousScroll || this.#filling || this.#stabilizing) return
+        const { extent, viewport } = this.#scrollDimensions
+        if (!viewport) return
+        const minPages = 5
+        const start = this.#renderedStart
+        const pagesAhead = (extent - viewport - start) / viewport
+        const pagesBehind = start / viewport
+        if (pagesAhead >= minPages && (!this.scrolled || pagesBehind >= minPages)) return
+        const sorted = this.#sortedViews
+        const nextIdx = sorted.at(-1)?.[0]
+        const prevIdx = sorted[0]?.[0]
+        const candidates = [
+            pagesAhead < minPages && nextIdx != null ? this.#adjacentIndex(1, nextIdx) : undefined,
+            this.scrolled && pagesBehind < minPages && prevIdx != null
+                ? this.#adjacentIndex(-1, prevIdx) : undefined,
+        ]
+        const index = candidates.find(i => i != null && !this.#views.has(i) && this.#isSameDirection(i))
+        if (index == null) return
+        this.#filling = true
+        this.#fillPromise = this.#loadAdjacentSection(index).finally(() => {
+            this.#filling = false
+            this.dispatchEvent(new Event('stabilized'))
+        })
     }
     get isOverflowX() {
         return false
@@ -2169,17 +2217,66 @@ export class Paginator extends HTMLElement {
         if (dir) return doGoTo()
         this.#scrollToPage(page, 'snap')
     }
+    #useNonPassiveTouch() {
+        return !this.scrolled || this.noContinuousScroll
+    }
+    #touchStartListener = e => this.#onTouchStart(e)
+    #touchMoveListener = e => this.#onTouchMove(e)
+    #touchEndListener = e => this.#onTouchEnd(e)
+    #touchCancelListener = () => this.#onTouchCancel()
+    #bindDocTouchListeners(target) {
+        target.removeEventListener('touchstart', this.#touchStartListener)
+        target.removeEventListener('touchmove', this.#touchMoveListener)
+        const nonPassive = this.#useNonPassiveTouch()
+        target.addEventListener('touchstart', this.#touchStartListener, { passive: !nonPassive })
+        if (nonPassive)
+            target.addEventListener('touchmove', this.#touchMoveListener, { passive: false })
+        // Capture the end even when an iframe tap handler consumes the event.
+        const endOptions = { passive: true, capture: true }
+        target.addEventListener('touchend', this.#touchEndListener, endOptions)
+        target.addEventListener('touchcancel', this.#touchCancelListener, endOptions)
+    }
+    #syncTouchListeners() {
+        this.#onTouchCancel()
+        this.#bindDocTouchListeners(this)
+        for (const { doc } of this.getContents()) this.#bindDocTouchListeners(doc)
+    }
     #onTouchStart(e) {
+        this.#isTouching = true
+        this.#touchScrolled = false
         this.#pendingSnap = false
         this.#cancelScrollInertia()
+        if (this.#touchState?.layer) this.#touchState.layer.style.willChange = ''
+        this.#touchState = null
         if (this.#navigationLocked) return
+        const touch = e.changedTouches[0]
+        if (!touch) return
+
+        if (!this.#useNonPassiveTouch()) {
+            if (e.touches.length !== 1 || !this.#views.size || this.#scrollLocked) return
+            const startPos = this.containerPosition
+            const start = Math.abs(startPos)
+            const { extent, viewport } = this.#scrollDimensions
+            const atLeadingEdge = start === 0
+            const atTrailingEdge = extent - viewport - start <= 2
+            if (!atLeadingEdge && !atTrailingEdge) return
+            const selection = e.target?.ownerDocument?.getSelection?.()
+            if (selection && !selection.isCollapsed && selection.toString().trim()) return
+            this.#touchState = {
+                startX: touch.screenX, startY: touch.screenY, startPos,
+                atLeadingEdge, atTrailingEdge,
+            }
+            return
+        }
+
         const contents = this.getContents?.() ?? []
         for (const { doc } of contents) {
             const selection = doc?.getSelection?.()
             if (selection && !selection.isCollapsed && selection.toString().trim()) return
         }
-        const touch = e.changedTouches[0]
+        const layer = this.scrolled ? null : this.#primaryView?.element
         this.#touchState = {
+            layer,
             x: touch?.screenX, y: touch?.screenY,
             t: e.timeStamp,
             vx: 0, xy: 0,
@@ -2191,14 +2288,10 @@ export class Paginator extends HTMLElement {
             startY: touch?.screenY,
             didPreventDefault: false,
         }
-        // Hint to browser that scrolling will occur for better GPU layer management
-        const pv = this.#primaryView
-        if (pv?.element) {
-            pv.element.style.willChange = 'transform'
-        }
+        if (layer) layer.style.willChange = 'transform'
     }
     #onScrolledTouchMove(e, state) {
-        if (e.touches.length > 1) return
+        if (!this.noContinuousScroll || e.touches.length > 1) return
         const touch = e.changedTouches[0]
         if (!touch) return
 
@@ -2303,22 +2396,54 @@ export class Paginator extends HTMLElement {
             this.scrollBy(0, dy)
         }
     }
-    #onTouchEnd() {
-        // Remove will-change hint to free GPU resources
-        // if (this.#view?.element) {
-        //     this.#view.element.style.willChange = 'auto'
-        // }
+    #onContinuousTouchEnd(e, state) {
+        if (!state || this.#navigationLocked || this.#scrollLocked || e.touches.length
+            || e.changedTouches.length !== 1 || globalThis.visualViewport?.scale > 1) return
+        const touch = e.changedTouches[0]
+        const dx = touch.screenX - state.startX
+        const dy = touch.screenY - state.startY
+        const primary = this.#vertical ? dx : -dy
+        const cross = this.#vertical ? dy : dx
+        if (Math.abs(primary) <= 48 || Math.abs(primary) <= Math.abs(cross) * 1.5) return
 
-        if (!this.#touchScrolled) return
+        const position = this.containerPosition
+        if (Math.abs(position - state.startPos) >= 2) return
+        const forward = primary > 0
+        const { extent, viewport } = this.#scrollDimensions
+        if (forward ? !state.atTrailingEdge || extent - viewport - Math.abs(position) > 2
+            : !state.atLeadingEdge || position !== 0) return
+
+        const sorted = this.#sortedViews
+        const edgeIndex = forward ? sorted.at(-1)?.[0] : sorted[0]?.[0]
+        if (edgeIndex == null) return
+        const adjIdx = this.#adjacentIndex(forward ? 1 : -1, edgeIndex)
+        if (adjIdx == null || (this.#isSameDirection(adjIdx)
+            && (this.#views.has(adjIdx) || this.#filling))) return
+        if (forward) void this.next()
+        else void this.prev()
+    }
+    #onTouchEnd(e) {
+        this.#isTouching = e.touches.length > 0
+        if (!this.#isTouching) this.#resumeBeforeTrim()
+        const state = this.#touchState
+        if (state?.layer) state.layer.style.willChange = ''
+        if (!this.#useNonPassiveTouch()) {
+            this.#touchState = null
+            this.#onContinuousTouchEnd(e, state)
+            return
+        }
+
+        if (!this.#touchScrolled || !state) {
+            this.#touchScrolled = false
+            return
+        }
         this.#pendingSnap = !this.scrolled && !this.#navigationLocked && !this.hasAttribute('no-swipe')
         this.#touchScrolled = false
         if (this.scrolled) {
-            if (!this.#navigationLocked) this.#startScrollInertia(this.#touchState)
+            if (!this.#navigationLocked) this.#startScrollInertia(state)
             return
         }
         if (!this.#pendingSnap) return
-        const state = this.#touchState
-
         // XXX: Firefox seems to report scale as 1... sometimes...?
         // at this point I'm basically throwing `requestAnimationFrame` at
         // anything that doesn't work
@@ -2333,10 +2458,18 @@ export class Paginator extends HTMLElement {
         })
     }
     #onTouchCancel() {
+        this.#isTouching = false
+        this.#resumeBeforeTrim()
         this.#pendingSnap = false
         this.#cancelScrollInertia()
+        if (this.#touchState?.layer) this.#touchState.layer.style.willChange = ''
         this.#touchState = null
         this.#touchScrolled = false
+    }
+    #resumeBeforeTrim() {
+        if (!this.#pendingBeforeTrim) return
+        this.#pendingBeforeTrim = false
+        this.#debouncedScroll?.()
     }
     #cancelScrollInertia() {
         this.#scrollInertiaToken += 1
@@ -2346,7 +2479,7 @@ export class Paginator extends HTMLElement {
         }
     }
     #startScrollInertia(state) {
-        if (!this.scrolled || !this.hasAttribute('scroll-inertia') || document.hidden) return
+        if (!this.noContinuousScroll || !this.hasAttribute('scroll-inertia') || document.hidden) return
         const samples = state?.scrollSamples || []
         if (!samples.length) return
         const recent = samples.slice(-3)
@@ -2369,7 +2502,7 @@ export class Paginator extends HTMLElement {
         }
         const step = now => {
             if (token !== this.#scrollInertiaToken) return
-            if (document.hidden || !this.scrolled) return finish()
+            if (document.hidden || !this.noContinuousScroll) return finish()
             const elapsed = now - startedAt
             const dt = Math.min(32, Math.max(1, now - previousTime))
             previousTime = now
@@ -2378,8 +2511,10 @@ export class Paginator extends HTMLElement {
 
             const delta = currentVelocity * dt
             const before = this.containerPosition
-            if (this.#vertical) this.scrollBy(0, delta)
-            else this.scrollBy(delta, 0)
+            const { extent, viewport } = this.#scrollDimensions
+            const maxScroll = Math.max(0, extent - viewport)
+            const sign = this.#vertical ? -1 : 1
+            this.containerPosition = sign * Math.max(0, Math.min(maxScroll, sign * (before + delta)))
             const moved = Math.abs(this.containerPosition - before)
             if (moved < 0.01) {
                 const forward = this.#vertical ? delta < 0 : delta > 0
@@ -2438,6 +2573,9 @@ export class Paginator extends HTMLElement {
         const page = pagesBeforeView + Math.floor((viewStartColumn + anchorColumn) / this.columnCount)
         return this.#scrollToPage(page, reason)
     }
+    get #isAnimating() {
+        return this.#scrollAnimation !== null
+    }
     async #scrollTo(offset, reason, smooth) {
         this.#cancelScrollInertia()
         const { size } = this
@@ -2450,13 +2588,13 @@ export class Paginator extends HTMLElement {
         // FIXME: vertical-rl only, not -lr
         if (this.scrolled && this.#vertical) offset = -offset
         if ((reason === 'snap' || smooth) && this.hasAttribute('animated') && !this.hasAttribute('eink')) {
-            const startPosition = this.containerPosition
-            this.#isAnimating = true
+            const anim = { start: this.containerPosition, end: offset }
+            this.#scrollAnimation = anim
             const finish = () => {
-                this.containerPosition = offset
+                this.containerPosition = anim.end
                 this.#expectedScrollPosition = this.scrolled ? null : this.containerPosition
-                this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-                this.#isAnimating = false
+                this.#scrollBounds = [anim.end, this.atStart ? 0 : size, this.atEnd ? 0 : size]
+                if (this.#scrollAnimation === anim) this.#scrollAnimation = null
                 this.#afterScroll(reason)
             }
             // For a large section the CSS-transform animation blocks the UI while
@@ -2475,7 +2613,7 @@ export class Paginator extends HTMLElement {
             const exceedsAndroidLayerLimit = isAndroid
                 && maxViewSize * Math.max(1, globalThis.devicePixelRatio || 1) > RAF_ANIMATE_SCROLL_THRESHOLD
             if (renderedViewSize > RAF_ANIMATE_SCROLL_THRESHOLD || exceedsAndroidLayerLimit) {
-                return rafAnimateScroll(startPosition, offset, 300, easeOutQuad, x => {
+                return rafAnimateScroll(anim, 300, easeOutQuad, x => {
                     this.#container[this.scrollProp] = x
                     if (!this.scrolled) this.#replaceBackground()
                 }).then(finish)
@@ -2488,14 +2626,14 @@ export class Paginator extends HTMLElement {
             // instant the animation started, flashing the wrong colour across
             // the part of the screen it still covered until it slid off.
             if (!this.scrolled) {
-                this.#replaceBackground(startPosition)
+                this.#replaceBackground(anim.start)
                 const child = this.#container.children[0]
                 const syncBackground = () => {
                     if (!this.#isAnimating) return
                     const transform = child && getComputedStyle(child).transform
                     const tx = transform && transform !== 'none'
                         ? new DOMMatrix(transform)[this.#vertical ? 'm42' : 'm41'] : 0
-                    this.#replaceBackground(startPosition - tx)
+                    this.#replaceBackground(anim.start - tx)
                     requestAnimationFrame(syncBackground)
                 }
                 requestAnimationFrame(syncBackground)
@@ -2504,8 +2642,7 @@ export class Paginator extends HTMLElement {
             return cssAnimateScroll(
                 this.#container,
                 this.scrollProp,
-                startPosition,
-                offset,
+                anim,
                 300,
             ).then(finish)
         } else {
@@ -2580,6 +2717,66 @@ export class Paginator extends HTMLElement {
         }
         return offset
     }
+    preserveScrollAnchor(doc, mutateFn) {
+        if (!this.scrolled) return mutateFn()
+        const entry = this.#sortedViews.find(([, view]) => view.document === doc)
+        if (!entry) return mutateFn()
+
+        const [index, view] = entry
+        const posBefore = this.containerPosition
+        const offset = this.#getViewOffset(index)
+        const viewSize = view.element.getBoundingClientRect()[this.sideProp]
+        const leadingEdge = Math.abs(posBefore) - offset
+        let anchor
+        let counterpart
+        let oldStart
+        const blockStart = (rect, size) => this.#vertical ? size - rect.right : rect.top
+        if (leadingEdge >= -1 && leadingEdge < viewSize) {
+            const blocks = doc.querySelectorAll(
+                '[data-translate-id], .readany-translation, p, h1, h2, h3, h4, h5, h6, li, blockquote, dd, dt, figcaption, pre, td, th, img',
+            )
+            const trailingEdge = leadingEdge + this.size
+            for (const block of blocks) {
+                if (anchor && !anchor.contains(block)) break
+                const rect = block.getBoundingClientRect()
+                if (!isNonEmptyRect(rect)) continue
+                const start = blockStart(rect, viewSize)
+                if (start >= trailingEdge) {
+                    if (anchor) break
+                    continue
+                }
+                if (start + rect[this.sideProp] <= leadingEdge) continue
+                anchor = block
+                oldStart = start
+                if (start >= leadingEdge) break
+            }
+            if (anchor?.matches('[data-translate-id]')) {
+                const sibling = anchor.nextElementSibling
+                if (sibling?.matches('.readany-translation')) counterpart = sibling
+            } else if (anchor?.matches('.readany-translation')) {
+                counterpart = anchor.previousElementSibling
+            }
+        }
+
+        const result = mutateFn()
+        view.expand()
+        if (anchor) {
+            let rect = anchor.getBoundingClientRect()
+            if (!isNonEmptyRect(rect)) {
+                const replacement = counterpart ?? (anchor.matches('[data-translate-id]')
+                    && anchor.nextElementSibling?.matches('.readany-translation')
+                    ? anchor.nextElementSibling : null)
+                rect = replacement?.getBoundingClientRect()
+            }
+            if (isNonEmptyRect(rect)) {
+                const newSize = view.element.getBoundingClientRect()[this.sideProp]
+                const delta = blockStart(rect, newSize) - oldStart
+                const sign = this.#vertical ? -1 : 1
+                this.containerPosition = sign * Math.max(0, sign * posBefore + delta)
+            }
+        }
+        return result
+    }
     // Get number of full pages (spreads) before a given view.
     // Uses floor so the view's first column is always on or after
     // the returned page — never rounded past it. The 0.01 tolerance
@@ -2628,7 +2825,7 @@ export class Paginator extends HTMLElement {
                     this.#syncA11y()
                     this.#trimDistantViews()
                     this.#replaceBackground()
-                    this.#fillPromise = this.#preloadNext()
+                    if (!this.scrolled) this.#fillPromise = this.#preloadNext()
                 }
                 return
             }
@@ -2684,6 +2881,7 @@ export class Paginator extends HTMLElement {
             // a newly visible view stops being aria-hidden.
             this.#syncA11y()
         }
+        if (reason === 'scroll') this.#trimDistantViews({ allowBefore: true })
         const { range, index: visibleIndex } = this.#getVisibleRange() || {}
         if (!range) return
         this.#lastVisibleRange = range
@@ -2782,8 +2980,7 @@ export class Paginator extends HTMLElement {
         // handler from loading backward sections during rapid DOM changes.
         this.dispatchEvent(new Event('stabilized'))
         // Load remaining adjacent sections progressively (non-blocking).
-        // In scrolled mode, skip reanchor — browser scroll anchoring
-        // preserves position when content is added above/below.
+        // Scrolled views compensate for changes above the viewport as they resize.
         this.#fillPromise = this.#fillVisibleArea(
             { reanchor: !this.scrolled })
         this.#fillPromise.then(() => { this.#stabilizing = false })
@@ -2793,19 +2990,13 @@ export class Paginator extends HTMLElement {
         if (this.#views.has(index) || !this.#canGoToIndex(index)) return
         const section = this.sections[index]
         if (!section || section.linear === 'no') return
-        // Detect a prepend: a section being inserted *above* every currently
-        // loaded view in scrolled mode. The browser suppresses scroll
-        // anchoring while scrollTop is 0, so the inserted section would push
-        // the visible content down and the viewport would drift into the
-        // previous section (readest/readest#4112). Capture the scroll position
-        // before the insertion so it can be restored once the view renders.
-        const firstIndex = this.#sortedViews[0]?.[0]
-        const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
-        const startBefore = isPrepend ? this.#renderedStart : 0
         try {
             const src = await section.load()
             const data = await section.loadContent?.()
-            const view = this.#createView(index)
+            if (this.#views.has(index) || this.noContinuousScroll) return
+            const firstIndex = this.#sortedViews[0]?.[0]
+            const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
+            const view = this.#createView(index, { initialZeroSize: isPrepend })
             const afterLoad = doc => {
                 if (doc.head) {
                     const $styleBefore = doc.createElement('style')
@@ -2822,30 +3013,22 @@ export class Paginator extends HTMLElement {
             // Adjacent sections reuse the primary view's cached layout
             // — they must NOT call #beforeRender, which would modify
             // global state (direction, CSS classes, dir attribute, etc.).
-            const cachedLayout = this.#lastLayout
-            const beforeRender = () => cachedLayout
-            await view.load(src, data, afterLoad, beforeRender)
-            // Cache direction for future preload boundary checks
-            if (view.document) {
-                const dir = getDirection(view.document)
-                this.#directionCache.set(index, dir.vertical)
-                // Destroy views with a different writing-mode immediately.
-                // Mixed-direction views corrupt scroll/page calculations.
-                if (dir.vertical !== this.#vertical) {
-                    this.#destroyView(index)
-                    return
-                }
+            const beforeRender = ({ vertical }) => {
+                this.#directionCache.set(index, vertical)
+                if (vertical === this.#vertical) return this.#lastLayout
             }
-            // Keep the previously visible content anchored: the new view added
-            // `addedSize` px above it, so the scroll position must grow by the
-            // same amount. This corrects the browser's scroll-anchoring
-            // suppression at scrollTop 0 and is a no-op when anchoring already
-            // handled the shift (correction ≈ 0).
-            if (isPrepend) {
-                const addedSize = view.element.getBoundingClientRect()[this.sideProp]
-                const correction = startBefore + addedSize - this.#renderedStart
-                if (Math.abs(correction) > 0.5)
-                    this.containerPosition += (this.#vertical ? -1 : 1) * correction
+            await view.load(src, data, afterLoad, beforeRender)
+            if (this.#views.get(index) !== view) return
+            // Cache direction for future preload boundary checks
+            if (!this.#isSameDirection(index)) {
+                const posBefore = this.containerPosition
+                const removedSize = view.element.getBoundingClientRect()[this.sideProp]
+                const beforeViewport = this.scrolled
+                    && this.#getViewOffset(index) + removedSize <= Math.abs(posBefore) + 1
+                this.#destroyView(index)
+                if (beforeViewport && removedSize)
+                    this.containerPosition = posBefore - (this.#vertical ? -1 : 1) * removedSize
+                return
             }
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
@@ -2913,21 +3096,41 @@ export class Paginator extends HTMLElement {
             this.dispatchEvent(new Event('stabilized'))
         }
     }
-    // Trim views whose content is entirely more than 10 pages away
-    // from the current viewport. Only removes views AFTER the primary
-    // — removing views before would shift scroll position.
-    #trimDistantViews() {
+    // Drop views over ten pages away. Only trim before the viewport once
+    // scrolling settles, leaving a buffer beyond the backward preload threshold.
+    #trimDistantViews({ allowBefore = false } = {}) {
+        if (allowBefore && this.scrolled && this.#isTouching) this.#pendingBeforeTrim = true
         const { size } = this
         if (!size) return
         const maxDistance = size * 10
-        const viewportEnd = this.#renderedEnd
+        const keepBehindPages = 8
+        const trimBefore = allowBefore && this.scrolled && !this.#isTouching
+            && !this.#isAnimating && !this.#filling && !this.#stabilizing
+        if (trimBefore) this.#pendingBeforeTrim = false
+        const posBefore = this.containerPosition
+        const viewportStart = Math.abs(posBefore)
+        const viewportEnd = viewportStart + size
+        const before = []
+        const after = []
+        let offset = 0
+        let totalRemovedSize = 0
         for (const [index, view] of this.#sortedViews) {
-            if (index <= this.#primaryIndex) continue
-            const offset = this.#getViewOffset(index)
-            if (offset - viewportEnd > maxDistance) {
-                this.#destroyView(index)
+            const viewSize = view.element.getBoundingClientRect()[this.sideProp]
+            const viewEnd = offset + viewSize
+            if (trimBefore && index < this.#primaryIndex && viewportStart - viewEnd > maxDistance
+                && viewportStart - totalRemovedSize - viewSize >= size * keepBehindPages) {
+                before.push(index)
+                totalRemovedSize += viewSize
             }
+            if (index > this.#primaryIndex && offset - viewportEnd > maxDistance) after.push(index)
+            offset = viewEnd
         }
+        for (const index of before) this.#destroyView(index)
+        if (totalRemovedSize) {
+            const sign = this.#vertical ? -1 : 1
+            this.containerPosition = sign * Math.max(0, sign * posBefore - totalRemovedSize)
+        }
+        for (const index of after) this.#destroyView(index)
     }
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
@@ -3000,7 +3203,7 @@ export class Paginator extends HTMLElement {
             if (hasFocus) this.focusView()
             // Load remaining adjacent sections progressively;
             // keep #stabilizing true until fill completes
-            this.#fillPromise = this.#fillVisibleArea()
+            this.#fillPromise = this.#fillVisibleArea({ reanchor: !this.scrolled })
             this.#fillPromise.then(() => { this.#stabilizing = false })
         } else {
             // When direction changes, clear ALL views — no reuse possible
@@ -3181,7 +3384,9 @@ export class Paginator extends HTMLElement {
         this.#primaryView?.destroyLoupe()
     }
     destroy() {
-        this.#cancelScrollInertia()
+        this.#pendingBeforeTrim = false
+        this.#onTouchCancel()
+        if (this.#preloadFrame !== null) cancelAnimationFrame(this.#preloadFrame)
         this.#observer.unobserve(this)
         document.removeEventListener('visibilitychange', this.#visibilityHandler)
         this.#destroyAllViews()

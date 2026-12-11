@@ -574,6 +574,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     bookId,
     sectionIndex: currentSectionIndex,
     ready: translationReady,
+    preserveScrollOnRestore: viewSettings.viewMode === "scroll",
     getParagraphs: () => foliateRef.current?.getChapterParagraphs() ?? [],
     injectTranslations: (results, visibility) =>
       foliateRef.current?.injectChapterTranslations(results, visibility),

@@ -78,7 +78,7 @@
     "volumeButtonsPageTurn": "音量ボタンでページ送り",
     "volumeButtonsPageTurnDesc": "読書中は音量ボタンでページ送りします",
     "smoothReading": "スムーズリーディング",
-    "smoothReadingDesc": "ページめくりアニメーションとスクロール慣性を有効化。低スペック端末ではオフにすると快適です",
+    "smoothReadingDesc": "ページめくりとタップによるスクロールのアニメーションを有効にします",
     "followSystemFontScale": "システムフォントサイズに従う",
     "followSystemFontScaleDesc": "OSのアクセシビリティフォントサイズで自動調整",
     "fixedLayoutNotice": "PDFは固定レイアウト形式です。フォントとレイアウト設定は利用できません。",

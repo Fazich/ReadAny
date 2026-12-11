@@ -235,7 +235,8 @@
     let bookTextMetricsTimer = null;
     let bookmarkPullGestureActive = false;
     let pullBookmarkResetTimer = null;
-    let refreshAnnotationsTimer = null;
+    let lastRendererScrollAt = -Infinity;
+    let cancelPullBookmarkGesture = null;
     let activeFootnoteTipKey = null;
     let bookmarkPullStateMeta = {
       bookmarked: false,
@@ -245,8 +246,11 @@
       releaseToRemove: '松手删除书签',
     };
 
-    // Store user annotations for re-rendering on page change
+    // Index annotations by section so newly mounted overlays only replay their own.
     const userAnnotations = new Map();
+    const annotationSectionIndexCache = new Map();
+    const annotationsBySection = new Map();
+    let renderedSectionAnnotations = new WeakMap();
     const TTS_HIGHLIGHT_KEY = 'readany-tts-highlight';
     const TTS_ANNOTATION_PREFIX = 'foliate-tts:';
     let ttsHighlightState = {
@@ -281,23 +285,96 @@
       }, 220);
     }
 
-    function refreshUserAnnotations(delay) {
-      if (!view) return;
-      if (refreshAnnotationsTimer) clearTimeout(refreshAnnotationsTimer);
-      refreshAnnotationsTimer = setTimeout(() => {
-        refreshAnnotationsTimer = null;
-        if (!view) return;
+    function forgetRenderedAnnotation(value) {
+      const index = annotationSectionIndexCache.get(value);
+      annotationSectionIndexCache.delete(value);
+      if (index == null) return;
+      const values = annotationsBySection.get(index);
+      values?.delete(value);
+      if (!values?.size) annotationsBySection.delete(index);
+      for (const content of getRendererContents()) {
+        if (content.index === index) renderedSectionAnnotations.get(content.doc)?.delete(value);
+      }
+    }
 
-        for (const [, annotation] of userAnnotations) {
-          view.addAnnotation(annotation).catch(() => {
-            // Ignore annotations outside the currently rendered section.
+    function rememberAnnotationSection(value, index) {
+      if (index == null) return;
+      annotationSectionIndexCache.set(value, index);
+      if (!annotationsBySection.has(index)) annotationsBySection.set(index, new Set());
+      annotationsBySection.get(index).add(value);
+    }
+
+    function attachSectionAnnotationListener(reader) {
+      reader.addEventListener('create-overlay', async ({ detail: { index } }) => {
+        // Foliate attaches the overlayer immediately after dispatch returns.
+        await Promise.resolve();
+        if (reader !== view) return;
+        const content = getRendererContents().find((item) => item.index === index && item.overlayer);
+        if (!content) return;
+        for (const value of annotationsBySection.get(index) || []) {
+          const annotation = userAnnotations.get(value);
+          if (annotation && !renderedSectionAnnotations.get(content.doc)?.has(value)) {
+            reader.addAnnotation(annotation).catch(() => {});
+          }
+        }
+        const { cfi, color, annotationValue } = ttsHighlightState;
+        if (cfi && getRendererContentForCfi(cfi)?.doc === content.doc) {
+          reader.addAnnotation({ value: annotationValue, type: 'tts-highlight', color }).catch(() => {});
+        }
+      });
+
+      reader.addEventListener('draw-annotation', (e) => {
+        const { draw, annotation, doc, range } = e.detail;
+        if (!draw || !annotation) return;
+        const color = annotation.color || 'yellow';
+        const colorMap = {
+          red: 'rgba(248, 113, 113, 0.4)',
+          yellow: 'rgba(250, 204, 21, 0.4)',
+          green: 'rgba(74, 222, 128, 0.4)',
+          blue: 'rgba(96, 165, 250, 0.4)',
+          pink: 'rgba(236, 72, 153, 0.4)',
+          purple: 'rgba(192, 132, 252, 0.4)',
+          violet: 'rgba(167, 139, 250, 0.4)',
+          orange: 'rgba(251, 146, 60, 0.5)',
+        };
+
+        if (annotation.type === 'tts-highlight') {
+          postToRN('debug', {
+            message: `[ttsHighlight] draw-annotation ${JSON.stringify({
+              value: annotation.value,
+              hasRange: !!range,
+              text: range && typeof range.toString === 'function' ? range.toString().slice(0, 48) : '',
+            })}`,
           });
+          draw(Overlayer.highlight, { color: resolveTTSHighlightColor(annotation.color) });
+          draw(drawTTSHighlight, { color: resolveTTSHighlightColor(annotation.color) });
+        } else if (annotation.note) {
+          // Draw both highlight and squiggly underline for notes
+          draw(Overlayer.highlight, { color: colorMap[color] || colorMap.yellow });
+          draw(Overlayer.squiggly, { color: 'var(--fg)', width: 1.5 });
+          // Register for long-press tooltip
+          if (doc && range && annotation.value) {
+            registerAnnotationRange(doc, annotation.value, range);
+            registerNoteRange(doc, annotation.value, range, annotation.note);
+          }
+        } else {
+          draw(Overlayer.highlight, { color: colorMap[color] || colorMap.yellow });
+          if (doc && range && isUserTapAnnotation(annotation)) {
+            registerAnnotationRange(doc, annotation.value, range);
+          } else if (doc && annotation.value) {
+            unregisterAnnotationRange(doc, annotation.value);
+          }
+          // Remove stale tooltip registration if note was removed
+          if (doc && annotation.value) {
+            unregisterNoteRange(doc, annotation.value);
+          }
         }
-
-        if (ttsHighlightState.cfi) {
-          setTTSHighlight(ttsHighlightState.cfi, ttsHighlightState.color);
+        if (reader === view && doc && userAnnotations.get(annotation.value) === annotation) {
+          let rendered = renderedSectionAnnotations.get(doc);
+          if (!rendered) renderedSectionAnnotations.set(doc, rendered = new Set());
+          rendered.add(annotation.value);
         }
-      }, delay == null ? 100 : delay);
+      });
     }
 
     function applyFixedLayoutRendererSettings(renderer, paginatedLayout) {
@@ -440,10 +517,8 @@
       readerResizeObserver.observe(container);
     }
 
-    // Smooth reading ("平滑阅读"): one toggle drives both the foliate
-    // `animated` page-turn transition and the `scroll-inertia` finger-flick
-    // physics. The attributes are inert until the renderer handles them, so
-    // this is safe to toggle at any time (load, viewMode change, or live).
+    // Smooth reading controls page-turn and tap-triggered scroll animations.
+    // The discrete vertical fallback also uses the renderer's scroll inertia.
     function syncSmoothReadingAttribute(renderer) {
       if (!renderer) return;
       if (currentSmoothReading) {
@@ -707,7 +782,7 @@
 
     function getPrimaryRendererContent() {
       const contents = getRendererContents();
-      if (!contents.length) return null;
+      if (!contents.length) return view?.renderer?.getContents?.().find((content) => content?.doc) || null;
       const primaryIndex = view && view.renderer ? view.renderer.primaryIndex : null;
       return (
         contents.find((content) => content.doc && content.index === primaryIndex) ||
@@ -1335,9 +1410,6 @@
           if (!hit) return;
           armNoteTapGuard(doc, 900);
 
-          // Prevent subsequent click / show-annotation
-          e.preventDefault && e.preventDefault();
-
           const rect = hit.range.getBoundingClientRect();
           const iframe = doc.defaultView && doc.defaultView.frameElement;
           const iframeRect = iframe ? iframe.getBoundingClientRect() : { left: 0, top: 0 };
@@ -1352,7 +1424,7 @@
             },
           });
         }, LONG_PRESS_MS);
-      }, { passive: false });
+      }, { passive: true });
 
       doc.addEventListener('touchmove', (e) => {
         if (!timer) return;
@@ -1424,6 +1496,7 @@
           break;
         case 'addAnnotation':
           if (view && msg.annotation) {
+            const reader = view;
             if (
               msg.annotation.type === 'tts-highlight' ||
               (msg.annotation.value && msg.annotation.value.startsWith(TTS_ANNOTATION_PREFIX))
@@ -1443,9 +1516,13 @@
               msg.annotation.type !== 'tts-highlight' &&
               !(msg.annotation.value && msg.annotation.value.startsWith(TTS_ANNOTATION_PREFIX))
             ) {
+              forgetRenderedAnnotation(msg.annotation.value);
               userAnnotations.set(msg.annotation.value, msg.annotation);
             }
-            await view.addAnnotation(msg.annotation);
+            const result = await reader.addAnnotation(msg.annotation);
+            if (reader === view && userAnnotations.get(msg.annotation.value) === msg.annotation) {
+              rememberAnnotationSection(msg.annotation.value, result?.index);
+            }
           }
           break;
         case 'removeAnnotation':
@@ -1461,7 +1538,6 @@
                 })}`,
               });
             }
-            await view.deleteAnnotation(msg.annotation);
             // Don't delete from userAnnotations if it's a flash highlight
             if (
               !msg.annotation.flash &&
@@ -1470,7 +1546,9 @@
               !(msg.annotation.value && msg.annotation.value.startsWith(TTS_ANNOTATION_PREFIX))
             ) {
               userAnnotations.delete(msg.annotation.value);
+              forgetRenderedAnnotation(msg.annotation.value);
             }
+            await view.deleteAnnotation(msg.annotation);
           }
           break;
         case 'applySettings':
@@ -1521,6 +1599,12 @@
       const loading = document.getElementById('loading');
       // 换书前清理旧书的尺寸监听与待执行 rAF，避免残留回调作用于新书。
       stopReaderResizeObserver();
+      cancelPullBookmarkGesture?.();
+      lastRendererScrollAt = -Infinity;
+      userAnnotations.clear();
+      annotationSectionIndexCache.clear();
+      annotationsBySection.clear();
+      renderedSectionAnnotations = new WeakMap();
       wordWiseReader?.dispose();
       wordWiseReader = null;
       wordWiseBookId = msg.bookId ?? null;
@@ -1685,15 +1769,15 @@
           attachPullBookmarkListener(doc);
           attachSelectionListener(doc);
           attachNoteLongPress(doc);
-          refreshUserAnnotations(100);
         });
+
+        attachSectionAnnotationListener(el);
 
         var snippetTimer = null;
         el.addEventListener('relocate', (e) => {
           markLoaded();
           hideFootnoteTip();
           const detail = e.detail;
-          const previousSectionIndex = currentSectionIndex;
           if (tapNavigationInFlight) {
             setTimeout(() => {
               clearTapNavigationLock();
@@ -1736,66 +1820,12 @@
           if (el === view) {
             wordWiseReader?.relocate(currentSectionIndex, getRendererContents().map((content) => content.doc));
           }
-          if (currentSectionIndex !== previousSectionIndex) {
-            refreshUserAnnotations(120);
-          }
           // Extract text after page render settles
           if (snippetTimer) clearTimeout(snippetTimer);
           snippetTimer = setTimeout(() => {
             var snippet = getVisibleTextSnippet(80);
             if (snippet) postToRN('pageSnippet', { textSnippet: snippet });
           }, 300);
-        });
-
-        el.addEventListener('draw-annotation', (e) => {
-          const { draw, annotation, doc, range } = e.detail;
-          if (!draw || !annotation) return;
-          console.log('[draw-annotation] annotation:', JSON.stringify(annotation));
-          const color = annotation.color || 'yellow';
-          const colorMap = {
-            red: 'rgba(248, 113, 113, 0.4)',
-            yellow: 'rgba(250, 204, 21, 0.4)',
-            green: 'rgba(74, 222, 128, 0.4)',
-            blue: 'rgba(96, 165, 250, 0.4)',
-            pink: 'rgba(236, 72, 153, 0.4)',
-            purple: 'rgba(192, 132, 252, 0.4)',
-            violet: 'rgba(167, 139, 250, 0.4)',
-            orange: 'rgba(251, 146, 60, 0.5)',
-          };
-          
-          if (annotation.type === 'tts-highlight') {
-            postToRN('debug', {
-              message: `[ttsHighlight] draw-annotation ${JSON.stringify({
-                value: annotation.value,
-                hasRange: !!range,
-                text: range && typeof range.toString === 'function' ? range.toString().slice(0, 48) : '',
-              })}`,
-            });
-            draw(Overlayer.highlight, { color: resolveTTSHighlightColor(annotation.color) });
-            draw(drawTTSHighlight, { color: resolveTTSHighlightColor(annotation.color) });
-          } else if (annotation.note) {
-            console.log('[draw-annotation] has note:', annotation.note);
-            // Draw both highlight and squiggly underline for notes
-            draw(Overlayer.highlight, { color: colorMap[color] || colorMap.yellow });
-            draw(Overlayer.squiggly, { color: 'var(--fg)', width: 1.5 });
-            // Register for long-press tooltip
-            if (doc && range && annotation.value) {
-              registerAnnotationRange(doc, annotation.value, range);
-              registerNoteRange(doc, annotation.value, range, annotation.note);
-              console.log('[draw-annotation] registered note range for:', annotation.value);
-            }
-          } else {
-            draw(Overlayer.highlight, { color: colorMap[color] || colorMap.yellow });
-            if (doc && range && isUserTapAnnotation(annotation)) {
-              registerAnnotationRange(doc, annotation.value, range);
-            } else if (doc && annotation.value) {
-              unregisterAnnotationRange(doc, annotation.value);
-            }
-            // Remove stale tooltip registration if note was removed
-            if (doc && annotation.value) {
-              unregisterNoteRange(doc, annotation.value);
-            }
-          }
         });
 
         el.addEventListener('delete-annotation', (e) => {
@@ -1870,6 +1900,7 @@
         }
 
         const renderer = el.renderer;
+        attachMomentumTapGuard(el);
         if (renderer && !el.isFixedLayout) {
           applyMobileReflowRendererSizing(renderer);
           // Default margins (synchronized with the desktop reader formula)
@@ -2222,6 +2253,7 @@
       }
 
       if (settings.viewMode) {
+        if (settings.viewMode === 'scroll') cancelPullBookmarkGesture?.();
         currentViewMode = settings.viewMode;
         applyRendererFlowMode(renderer);
         // 从滚动切回分页时，scroll 模式曾把 max-inline-size 改为
@@ -2753,6 +2785,12 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
     }
 
     // ─── Tap detection ───
+    function attachMomentumTapGuard(reader) {
+      reader.renderer?.addEventListener('scroll', () => {
+        if (reader === view) lastRendererScrollAt = performance.now();
+      });
+    }
+
     function attachTapListener(doc) {
       if (doc.__readany_tap) return;
       doc.__readany_tap = true;
@@ -2779,6 +2817,8 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
         const hitAnnotation = hitNote || isPointInAnnotationRange(doc, touch.clientX, touch.clientY);
         tapState = {
           startedAt: Date.now(),
+          startScrollPos: view?.renderer?.containerPosition ?? 0,
+          startedDuringScroll: performance.now() - lastRendererScrollAt < 80,
           startX: touch.clientX,
           startY: touch.clientY,
           moved: false,
@@ -2831,6 +2871,8 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
         tapState = null;
         if (!state || state.moved || e.changedTouches.length !== 1) return;
         if (Date.now() - state.startedAt > MAX_TAP_MS) return;
+        if (currentViewMode === 'scroll' && (state.startedDuringScroll ||
+          Math.abs((view?.renderer?.containerPosition ?? 0) - state.startScrollPos) > 2)) return;
         const touch = e.changedTouches[0];
         const target = e.target || state.target;
         const sel = doc.getSelection();
@@ -2928,12 +2970,21 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
       const COOLDOWN_MS = 700;
       let pullState = null;
       let lastTriggeredAt = 0;
+      const stopTracking = () => {
+        pullState = null;
+        doc.removeEventListener('touchmove', onTouchMove, true);
+        if (cancelPullBookmarkGesture === cancelGesture) cancelPullBookmarkGesture = null;
+      };
+      const cancelGesture = () => {
+        if (!pullState) return;
+        stopTracking();
+        window.setNavigationLocked?.(false);
+        resetPullBookmarkUI(true);
+      };
 
       doc.addEventListener('touchstart', (e) => {
-        if (!view || e.touches.length !== 1 || currentViewMode === 'scroll') {
-          pullState = null;
-          return;
-        }
+        cancelPullBookmarkGesture?.();
+        if (!view || e.touches.length !== 1 || currentViewMode === 'scroll') return;
 
         const target = e.target;
         if (target && target.closest && target.closest('a[href], audio, video, button, input, select, textarea')) {
@@ -2955,9 +3006,11 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
           armed: false,
           cancelled: false,
         };
+        cancelPullBookmarkGesture = cancelGesture;
+        doc.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
       }, { passive: true, capture: true });
 
-      doc.addEventListener('touchmove', (e) => {
+      function onTouchMove(e) {
         if (!pullState || e.touches.length !== 1) return;
         const touch = e.touches[0];
         const deltaX = touch.clientX - pullState.startX;
@@ -3002,18 +3055,17 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
         e.preventDefault();
         e.stopPropagation();
         updatePullBookmarkUI(Math.min(MAX_PULL_DISTANCE, deltaY), armed);
-      }, { passive: false, capture: true });
+      }
 
       doc.addEventListener('touchend', (e) => {
         const state = pullState;
-        pullState = null;
+        if (!state) return;
+        stopTracking();
         try {
           if (typeof window.setNavigationLocked === 'function') {
             window.setNavigationLocked(false);
           }
         } catch (err) { /* no-op */ }
-        if (!state) return;
-
         if (state.active) {
           e.preventDefault();
           e.stopPropagation();
@@ -3034,15 +3086,7 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
         }
       }, { passive: false, capture: true });
 
-      doc.addEventListener('touchcancel', () => {
-        pullState = null;
-        try {
-          if (typeof window.setNavigationLocked === 'function') {
-            window.setNavigationLocked(false);
-          }
-        } catch (err) { /* no-op */ }
-        resetPullBookmarkUI(true);
-      }, { passive: true, capture: true });
+      doc.addEventListener('touchcancel', cancelGesture, { passive: true, capture: true });
     }
 
     // ─── Selection detection ───
@@ -4490,6 +4534,8 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
       handleRemoveChapterTranslations();
     };
 
+    window.doApplyChapterTranslationVisibility = handleApplyChapterTranslationVisibility;
+
     // ─── Polyfills ───
     Object.groupBy ??= function (iterable, fn) {
       const obj = Object.create(null);
@@ -4730,30 +4776,9 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
 
     function handleGetChapterParagraphs() {
       try {
-        // First try: view.renderer.getContents()
-        var doc = null;
-        var renderer = view && view.renderer;
-        if (renderer && renderer.getContents) {
-          var contents = renderer.getContents();
-          doc = contents?.find((content) => content.index === currentSectionIndex)?.doc ?? contents?.[0]?.doc;
-        }
-
-        // Fallback: scan iframes
+        const doc = getPrimaryRendererContent()?.doc;
         if (!doc) {
-          var iframes = document.querySelectorAll('iframe');
-          for (var fi = 0; fi < iframes.length; fi++) {
-            try {
-              var iframeDoc = iframes[fi].contentDocument || (iframes[fi].contentWindow && iframes[fi].contentWindow.document);
-              if (iframeDoc && iframeDoc.body && iframeDoc.body.innerText && iframeDoc.body.innerText.trim().length > 0) {
-                doc = iframeDoc;
-                break;
-              }
-            } catch (e) { /* cross-origin, skip */ }
-          }
-        }
-
-        if (!doc) {
-          postToRN('chapterParagraphs', { paragraphs: [], error: 'no document found (view=' + !!view + ', renderer=' + !!renderer + ', iframes=' + document.querySelectorAll('iframe').length + ')' });
+          postToRN('chapterParagraphs', { paragraphs: [], error: 'no document found' });
           return;
         }
 
@@ -4827,69 +4852,54 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
     async function handleInjectChapterTranslations(results, visibility) {
       try {
         visibility = visibility || { originalVisible: true, translationVisible: true };
-        var doc = null;
-        var renderer = view && view.renderer;
-        if (renderer && renderer.getContents) {
-          var contents = renderer.getContents();
-          if (contents && contents.length && contents[0] && contents[0].doc) {
-            doc = contents[0].doc;
-          }
-        }
-        if (!doc) {
-          var iframes = document.querySelectorAll('iframe');
-          for (var fi = 0; fi < iframes.length; fi++) {
-            try {
-              var iframeDoc = iframes[fi].contentDocument || (iframes[fi].contentWindow && iframes[fi].contentWindow.document);
-              if (iframeDoc && iframeDoc.body) { doc = iframeDoc; break; }
-            } catch (e) {}
-          }
-        }
+        const doc = getPrimaryRendererContent()?.doc;
         if (!doc) return;
 
-        // Inject CSS once
-        if (!doc.getElementById('readany-chapter-translation-style')) {
-          var style = doc.createElement('style');
-          style.id = 'readany-chapter-translation-style';
-          style.textContent = [
-            '.readany-translation {',
-            '  color: var(--readany-translation-fg, #6b7280);',
-            '  font-size: 0.9em;',
-            '  line-height: 1.5;',
-            '  margin-top: 4px;',
-            '  margin-bottom: 8px;',
-            '  padding-left: 8px;',
-            '  border-left: 2px solid var(--readany-translation-border, #d1d5db);',
-            '  opacity: 0.85;',
-            '}',
-            '.readany-translation[data-hidden="true"] { display: none; }',
-            '.readany-translation[data-solo="true"] { color: inherit; font-size: inherit; line-height: inherit; margin-top: 0; margin-bottom: 0.8em; padding-left: 0; border-left: none; opacity: 1; }',
-            '[data-translate-id][data-original-hidden="true"] { display: none; }',
-          ].join('\n');
-          doc.head.appendChild(style);
-        }
-
-        for (var i = 0; i < results.length; i++) {
-          var r = results[i];
-          if (!r.translatedText) continue;
-          var el = doc.querySelector('[data-translate-id="' + r.paragraphId + '"]');
-          if (!el) continue;
-          el.setAttribute('data-original-hidden', String(!visibility.originalVisible));
-          // Skip if already injected
-          if (el.nextElementSibling && el.nextElementSibling.classList.contains('readany-translation')) {
-            el.nextElementSibling.setAttribute('data-hidden', String(!visibility.translationVisible));
-            el.nextElementSibling.setAttribute('data-solo', String(!visibility.originalVisible && visibility.translationVisible));
-            continue;
+        mutateChapterTranslation(doc, () => {
+          // Inject CSS once
+          if (!doc.getElementById('readany-chapter-translation-style')) {
+            var style = doc.createElement('style');
+            style.id = 'readany-chapter-translation-style';
+            style.textContent = [
+              '.readany-translation {',
+              '  color: var(--readany-translation-fg, #6b7280);',
+              '  font-size: 0.9em;',
+              '  line-height: 1.5;',
+              '  margin-top: 4px;',
+              '  margin-bottom: 8px;',
+              '  padding-left: 8px;',
+              '  border-left: 2px solid var(--readany-translation-border, #d1d5db);',
+              '  opacity: 0.85;',
+              '}',
+              '.readany-translation[data-hidden="true"] { display: none; }',
+              '.readany-translation[data-solo="true"] { color: inherit; font-size: inherit; line-height: inherit; margin-top: 0; margin-bottom: 0.8em; padding-left: 0; border-left: none; opacity: 1; }',
+              '[data-translate-id][data-original-hidden="true"] { display: none; }',
+            ].join('\n');
+            doc.head.appendChild(style);
           }
 
-          var div = doc.createElement('div');
-          div.className = 'readany-translation';
-          div.setAttribute('data-para-id', r.paragraphId);
-          div.setAttribute('data-hidden', String(!visibility.translationVisible));
-          div.setAttribute('data-solo', String(!visibility.originalVisible && visibility.translationVisible));
-          div.textContent = r.translatedText;
-          el.parentNode.insertBefore(div, el.nextSibling);
-        }
-        wordWiseReader?.invalidate(doc);
+          for (var i = 0; i < results.length; i++) {
+            var r = results[i];
+            if (!r.translatedText) continue;
+            var el = doc.querySelector('[data-translate-id="' + r.paragraphId + '"]');
+            if (!el) continue;
+            el.setAttribute('data-original-hidden', String(!visibility.originalVisible));
+            // Skip if already injected
+            if (el.nextElementSibling && el.nextElementSibling.classList.contains('readany-translation')) {
+              el.nextElementSibling.setAttribute('data-hidden', String(!visibility.translationVisible));
+              el.nextElementSibling.setAttribute('data-solo', String(!visibility.originalVisible && visibility.translationVisible));
+              continue;
+            }
+
+            var div = doc.createElement('div');
+            div.className = 'readany-translation';
+            div.setAttribute('data-para-id', r.paragraphId);
+            div.setAttribute('data-hidden', String(!visibility.translationVisible));
+            div.setAttribute('data-solo', String(!visibility.originalVisible && visibility.translationVisible));
+            div.textContent = r.translatedText;
+            el.parentNode.insertBefore(div, el.nextSibling);
+          }
+        });
         await waitForReaderLayoutStable(doc);
       } catch (err) {
         console.error('[WebView] Error injecting translations:', err);
@@ -4898,35 +4908,40 @@ ${isDark ? 'img:not([data-readany-no-dim]) { filter: brightness(0.85); }' : ''}
 
     function handleRemoveChapterTranslations() {
       try {
-        var doc = null;
-        var renderer = view && view.renderer;
-        if (renderer && renderer.getContents) {
-          var contents = renderer.getContents();
-          if (contents && contents.length && contents[0] && contents[0].doc) {
-            doc = contents[0].doc;
-          }
-        }
-        if (!doc) {
-          var iframes = document.querySelectorAll('iframe');
-          for (var fi = 0; fi < iframes.length; fi++) {
-            try {
-              var iframeDoc = iframes[fi].contentDocument || (iframes[fi].contentWindow && iframes[fi].contentWindow.document);
-              if (iframeDoc && iframeDoc.body) { doc = iframeDoc; break; }
-            } catch (e) {}
-          }
-        }
+        const doc = getPrimaryRendererContent()?.doc;
         if (!doc) return;
 
-        var elements = doc.querySelectorAll('.readany-translation');
-        for (var i = 0; i < elements.length; i++) {
-          elements[i].remove();
-        }
-        var style = doc.getElementById('readany-chapter-translation-style');
-        if (style) style.remove();
-        wordWiseReader?.invalidate(doc);
+        mutateChapterTranslation(doc, () => {
+          var elements = doc.querySelectorAll('.readany-translation');
+          for (var i = 0; i < elements.length; i++) {
+            elements[i].remove();
+          }
+          var style = doc.getElementById('readany-chapter-translation-style');
+          if (style) style.remove();
+        });
       } catch (err) {
         console.error('[WebView] Error removing translations:', err);
       }
+    }
+
+    function handleApplyChapterTranslationVisibility(originalVisible, translationVisible) {
+      const doc = getPrimaryRendererContent()?.doc;
+      if (!doc) return;
+      mutateChapterTranslation(doc, () => {
+        for (const translation of doc.querySelectorAll('.readany-translation')) {
+          translation.setAttribute('data-hidden', String(!translationVisible));
+          translation.setAttribute('data-solo', String(!originalVisible && translationVisible));
+        }
+        for (const original of doc.querySelectorAll('[data-translate-id]')) {
+          original.setAttribute('data-original-hidden', String(!originalVisible));
+        }
+      });
+    }
+
+    function mutateChapterTranslation(doc, mutate) {
+      if (view.renderer.preserveScrollAnchor) view.renderer.preserveScrollAnchor(doc, mutate);
+      else mutate();
+      wordWiseReader?.invalidate(doc);
     }
 
     function isInsideRubyAnnotation(node) {

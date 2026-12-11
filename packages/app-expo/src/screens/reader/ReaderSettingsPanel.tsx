@@ -396,7 +396,7 @@ export function ReaderSettingsPanel({
               <Text style={s.settingHint}>
                 {t(
                   "settings.smoothReadingDesc",
-                  "开启翻页过渡动画与滚动惯性，关闭可提升低性能设备流畅度",
+                  "开启翻页和点击滚动的过渡动画",
                 )}
               </Text>
             </View>

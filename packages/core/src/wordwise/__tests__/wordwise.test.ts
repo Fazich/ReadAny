@@ -39,6 +39,7 @@ import {
   layoutWordWiseGlosses,
   prepareWordWiseStyle,
   removeWordWise,
+  scheduleWordWiseLayout,
   syncWordWiseStyle,
   updateWordWiseGlosses,
 } from "../dom";
@@ -1237,50 +1238,111 @@ it("clips a long paragraph to three pages, reuses the buffer during swipes, and 
   }
 });
 
-it("remeasures continuous-scroll content only when the viewport reaches the hysteresis margin", () => {
-  const outer = document.createElement("div");
-  outer.setAttribute("flow", "scrolled");
-  const shadow = outer.attachShadow({ mode: "closed" });
-  const container = document.createElement("div");
-  const host = document.createElement("div");
-  const frame = document.createElement("iframe");
-  host.append(frame);
-  container.append(host);
-  shadow.append(container);
-  document.body.append(outer);
-  const doc = makeLiveDoc("<p>pursue</p>");
-  vi.spyOn(required(doc.defaultView), "frameElement", "get").mockReturnValue(frame);
-  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
-  let frameTop = 0;
-  const frameRect = () => new DOMRect(0, frameTop, 100, 600);
-  vi.spyOn(frame, "getBoundingClientRect").mockImplementation(frameRect);
-  vi.spyOn(host, "getBoundingClientRect").mockImplementation(frameRect);
-  const blockBounds = vi.mocked(required(doc.querySelector("p")).getBoundingClientRect);
-  const { rects } = mockRangeRects(doc, () => [new DOMRect(20, 85, 36, 16)]);
-  const runFrame = mockLayoutFrame(doc);
-  try {
-    injectWordWise(doc, dictionary, 5, []);
-    runFrame();
-    expect(rects).toHaveBeenCalledTimes(1);
-    rects.mockClear();
-    blockBounds.mockClear();
-    for (const next of [-15, -35, -60, -75]) {
-      frameTop = next;
+it.each([
+  { refillBuffer: false, edge: 90 },
+  { refillBuffer: true, edge: 50 },
+])(
+  "uses the scroll buffer with refillBuffer=$refillBuffer even without DOM offsets",
+  ({ refillBuffer, edge }) => {
+    const outer = document.createElement("div");
+    outer.setAttribute("flow", "scrolled");
+    const shadow = outer.attachShadow({ mode: "closed" });
+    const container = document.createElement("div");
+    const host = document.createElement("div");
+    const frame = document.createElement("iframe");
+    host.append(frame);
+    container.append(host);
+    shadow.append(container);
+    document.body.append(outer);
+    const doc = makeLiveDoc("<p>pursue</p>");
+    vi.spyOn(required(doc.defaultView), "frameElement", "get").mockReturnValue(frame);
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+    let frameTop = 0;
+    const frameRect = () => new DOMRect(0, frameTop, 100, 600);
+    vi.spyOn(frame, "getBoundingClientRect").mockImplementation(frameRect);
+    vi.spyOn(host, "getBoundingClientRect").mockImplementation(frameRect);
+    const blockBounds = vi.mocked(required(doc.querySelector("p")).getBoundingClientRect);
+    const { rects } = mockRangeRects(doc, () => [new DOMRect(20, 85, 36, 16)]);
+    const runFrame = mockLayoutFrame(doc);
+    try {
+      injectWordWise(doc, dictionary, 5, []);
+      runFrame();
+      expect(rects).toHaveBeenCalledTimes(1);
+      rects.mockClear();
+      blockBounds.mockClear();
+      for (const next of [-15, -35, -edge]) {
+        frameTop = next;
+        container.dispatchEvent(new Event("scroll"));
+        if (refillBuffer) scheduleWordWiseLayout(doc, { refillBuffer });
+        runFrame();
+      }
+      expect(rects).not.toHaveBeenCalled();
+      expect(blockBounds).not.toHaveBeenCalled();
+      frameTop = -edge - 1;
+      container.dispatchEvent(new Event("scroll"));
+      if (refillBuffer) scheduleWordWiseLayout(doc, { refillBuffer });
+      runFrame();
+      expect(rects).toHaveBeenCalledTimes(1);
+      expect(blockBounds).toHaveBeenCalledTimes(1);
+    } finally {
+      removeWordWise(doc);
+      outer.remove();
+    }
+  },
+);
+
+it.each([false, true])(
+  "skips offscreen scroll frames with a positioned container=%s",
+  (positioned) => {
+    const outer = document.createElement("div");
+    outer.setAttribute("flow", "scrolled");
+    const shadow = outer.attachShadow({ mode: "closed" });
+    const container = document.createElement("div");
+    const host = document.createElement("div");
+    const frame = document.createElement("iframe");
+    host.append(frame);
+    container.append(host);
+    shadow.append(container);
+    const doc = makeLiveDoc("<p>pursue</p>");
+    const win = required(doc.defaultView);
+    vi.spyOn(win, "frameElement", "get").mockReturnValue(frame);
+    vi.spyOn(container, "clientHeight", "get").mockReturnValue(100);
+    vi.spyOn(container, "offsetTop", "get").mockReturnValue(120);
+    vi.spyOn(host, "offsetHeight", "get").mockReturnValue(300);
+    vi.spyOn(host, "offsetParent", "get").mockReturnValue(positioned ? container : outer);
+    vi.spyOn(host, "offsetTop", "get").mockReturnValue(positioned ? 1_260 : 1_380);
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+    const frameBounds = vi.spyOn(frame, "getBoundingClientRect");
+    mockRangeRects(doc, () => [new DOMRect(20, 85, 36, 16)]);
+    const runFrame = mockLayoutFrame(doc);
+    try {
+      injectWordWise(doc, dictionary, 5, []);
+      runFrame();
+      const queueFrame = vi.mocked(win.requestAnimationFrame);
+      queueFrame.mockClear();
+      frameBounds.mockClear();
+
+      for (const scrollTop of [0, 950, 1_800]) {
+        container.scrollTop = scrollTop;
+        container.dispatchEvent(new Event("scroll"));
+      }
+      expect(queueFrame).not.toHaveBeenCalled();
+      expect(frameBounds).not.toHaveBeenCalled();
+
+      container.scrollTop = 960;
       container.dispatchEvent(new Event("scroll"));
       runFrame();
+      expect(frameBounds).toHaveBeenCalledOnce();
+
+      removeWordWise(doc);
+      queueFrame.mockClear();
+      container.dispatchEvent(new Event("scroll"));
+      expect(queueFrame).not.toHaveBeenCalled();
+    } finally {
+      removeWordWise(doc);
     }
-    expect(rects).not.toHaveBeenCalled();
-    expect(blockBounds).not.toHaveBeenCalled();
-    frameTop = -95;
-    container.dispatchEvent(new Event("scroll"));
-    runFrame();
-    expect(rects).toHaveBeenCalledTimes(1);
-    expect(blockBounds).toHaveBeenCalledTimes(1);
-  } finally {
-    removeWordWise(doc);
-    outer.remove();
-  }
-});
+  },
+);
 
 it("invalidates hidden blocks explicitly and remeasures after an image loads", async () => {
   stubCustomDictionary();

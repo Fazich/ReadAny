@@ -58,7 +58,7 @@ export interface ReaderInitialSettings {
   useBookFonts?: boolean;
   viewMode?: "paginated" | "scroll";
   paginatedLayout?: "single" | "double";
-  /** Smooth reading: foliate `animated` page-turn + `scroll-inertia` physics */
+  /** Enable page-turn and tap-triggered scroll animations. */
   smoothReading?: boolean;
 }
 
@@ -247,45 +247,17 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
 
   const addAnnotation = useCallback(
     (annotation: { value: string; type?: string; color?: string; note?: string }) => {
-      const annotationStr = JSON.stringify(annotation);
-      // Direct view.addAnnotation for immediate render + handleCommand to maintain userAnnotations map
-      webViewRef.current?.injectJavaScript(`
-        (function() {
-          try {
-            if (!window.__view && document.querySelector('foliate-view')) {
-              window.__view = document.querySelector('foliate-view');
-            }
-            var v = window.__view;
-            if (v) v.addAnnotation(${annotationStr}).catch(function(){});
-            if (typeof handleCommand === 'function') {
-              handleCommand(${JSON.stringify({ type: "addAnnotation", annotation })});
-            }
-          } catch(e) {}
-        })();
-        true;
-      `);
+      inject(`handleCommand(${JSON.stringify({ type: "addAnnotation", annotation })}).catch(() => {})`);
     },
-    [],
+    [inject],
   );
 
-  const removeAnnotation = useCallback((annotation: { value: string; type?: string }) => {
-    const annotationStr = JSON.stringify(annotation);
-    webViewRef.current?.injectJavaScript(`
-        (function() {
-          try {
-            if (!window.__view && document.querySelector('foliate-view')) {
-              window.__view = document.querySelector('foliate-view');
-            }
-            var v = window.__view;
-            if (v) v.deleteAnnotation(${annotationStr}).catch(function(){});
-            if (typeof handleCommand === 'function') {
-              handleCommand(${JSON.stringify({ type: "removeAnnotation", annotation })});
-            }
-          } catch(e) {}
-        })();
-        true;
-      `);
-  }, []);
+  const removeAnnotation = useCallback(
+    (annotation: { value: string; type?: string }) => {
+      inject(`handleCommand(${JSON.stringify({ type: "removeAnnotation", annotation })}).catch(() => {})`);
+    },
+    [inject],
+  );
 
   const highlightCFITemporarily = useCallback(
     (cfi: string, duration = 1000) => {
@@ -694,6 +666,16 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
     `);
   }, []);
 
+  const applyChapterTranslationVisibility = useCallback(
+    (originalVisible: boolean, translationVisible: boolean) => {
+      webViewRef.current?.injectJavaScript(`
+        window.doApplyChapterTranslationVisibility?.(${originalVisible}, ${translationVisible});
+        true;
+      `);
+    },
+    [],
+  );
+
   // ─── Ruby Annotation Commands ───
   const setRubyDicts = useCallback((wordDictJson: string | null, charDictJson: string | null) => {
     const wordArg = wordDictJson ? JSON.stringify(wordDictJson) : "null";
@@ -1027,6 +1009,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       getChapterParagraphs,
       injectChapterTranslations,
       removeChapterTranslations,
+      applyChapterTranslationVisibility,
       setRubyDicts,
       injectRuby,
       removeRuby,
@@ -1065,6 +1048,7 @@ export function useReaderBridge(callbacks: ReaderBridgeCallbacks) {
       getChapterParagraphs,
       injectChapterTranslations,
       removeChapterTranslations,
+      applyChapterTranslationVisibility,
       setRubyDicts,
       injectRuby,
       removeRuby,

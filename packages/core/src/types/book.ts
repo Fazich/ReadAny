@@ -98,11 +98,8 @@ export interface ReadSettings extends ViewSettings {
   volumeButtonsPageTurn: boolean;
   defaultHighlightColor?: HighlightColor;
   /**
-   * Mobile-only opt-in: smooth reading — enables the foliate `animated`
-   * page-turn transition and the `scroll-inertia` finger-flick physics.
-   * Default false so existing users keep the current (performance-first)
-   * rendering path. Optional so existing persisted settings deserialize
-   * cleanly.
+   * Mobile-only opt-in for page-turn and tap-triggered scroll animations.
+   * Continuous touch scrolling uses native inertia. Defaults to false.
    */
   smoothReading?: boolean;
   /**

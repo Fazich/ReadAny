@@ -59,6 +59,8 @@ export interface UseChapterTranslationOptions {
   getCurrentCfi?: () => string | undefined;
   /** Navigate to a CFI — used to restore position after translation injection */
   goToCfi?: (cfi: string) => void | Promise<void>;
+  /** The renderer preserves the viewport when it injects cached translations. */
+  preserveScrollOnRestore?: boolean;
 }
 
 export function useChapterTranslation(options: UseChapterTranslationOptions) {
@@ -74,6 +76,7 @@ export function useChapterTranslation(options: UseChapterTranslationOptions) {
     applyVisibility,
     getCurrentCfi,
     goToCfi,
+    preserveScrollOnRestore,
   } = options;
 
   const [state, setState] = useState<ChapterTranslationState>({ status: "idle" });
@@ -83,6 +86,7 @@ export function useChapterTranslation(options: UseChapterTranslationOptions) {
   const injectTranslationsRef = useRef(injectTranslations);
   const getCurrentCfiRef = useRef(getCurrentCfi);
   const goToCfiRef = useRef(goToCfi);
+  const preserveScrollOnRestoreRef = useRef(preserveScrollOnRestore);
   const visibilityRef = useRef({ originalVisible: true, translationVisible: true });
 
   const translationConfigFromStore = useSettingsStore((s) => s.translationConfig);
@@ -94,6 +98,7 @@ export function useChapterTranslation(options: UseChapterTranslationOptions) {
   injectTranslationsRef.current = injectTranslations;
   getCurrentCfiRef.current = getCurrentCfi;
   goToCfiRef.current = goToCfi;
+  preserveScrollOnRestoreRef.current = preserveScrollOnRestore;
 
   // ---- Start Translation ---------------------------------------------------
   /** @param overrideTargetLang — if provided, overrides the settings targetLang for this run */
@@ -289,14 +294,16 @@ export function useChapterTranslation(options: UseChapterTranslationOptions) {
 
         if (results.length > 0 && !cancelled) {
           // Remember position before injection
-          const cfiBeforeInject = getCurrentCfiRef.current?.();
+          const cfiBeforeInject = preserveScrollOnRestoreRef.current
+            ? undefined
+            : getCurrentCfiRef.current?.();
           const visibility = visibilityRef.current;
 
           await injectTranslationsRef.current(results, visibility);
           if (cancelled) return;
 
           // Restore position after translation content changes layout.
-          if (cfiBeforeInject && goToCfiRef.current) {
+          if (!preserveScrollOnRestoreRef.current && cfiBeforeInject && goToCfiRef.current) {
             await goToCfiRef.current(cfiBeforeInject);
           }
           if (cancelled) return;

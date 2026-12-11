@@ -154,8 +154,12 @@ function waitForPdfPageCanvas(doc: Document, timeoutMs = 5000): Promise<HTMLCanv
 }
 
 function getActiveContentDocument(view: FoliateView | null): Document | null {
-  const contents = view?.renderer?.getContents?.();
-  return (contents?.[0]?.doc as Document | undefined) ?? null;
+  const renderer = view?.renderer;
+  const contents = renderer?.getContents?.();
+  const primary = contents?.find(
+    (content: { index?: number }) => content.index === renderer.primaryIndex,
+  );
+  return (primary?.doc ?? contents?.[0]?.doc ?? null) as Document | null;
 }
 
 function getLayoutSignature(view: FoliateView | null, doc: Document | null): string {
@@ -1805,13 +1809,8 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         },
         getChapterParagraphs: () => {
           try {
-            const renderer = viewRef.current?.renderer;
-            const contents = renderer?.getContents?.();
-            if (!contents?.[0]?.doc) return [];
-            const doc = (contents.find(
-              (content: { index?: number }) =>
-                content.index === viewRef.current?.lastLocation?.section?.current,
-            )?.doc ?? contents[0].doc) as Document;
+            const doc = getActiveContentDocument(viewRef.current);
+            if (!doc) return [];
 
             const blockSelector =
               "p, h1, h2, h3, h4, h5, h6, li, blockquote, dd, dt, figcaption, pre, td, th";
@@ -1845,72 +1844,75 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
           try {
             const view = viewRef.current;
             const renderer = view?.renderer;
-            const contents = renderer?.getContents?.();
-            if (!contents?.[0]?.doc) return;
-            const doc = contents[0].doc as Document;
+            const doc = getActiveContentDocument(view);
+            if (!doc) return;
 
-            // Inject translation CSS once
-            if (!doc.getElementById("readany-chapter-translation-style")) {
-              const style = doc.createElement("style");
-              style.id = "readany-chapter-translation-style";
-              style.textContent = `
-                .readany-translation {
-                  color: var(--readany-translation-fg, #6b7280);
-                  font-size: 0.9em;
-                  line-height: 1.5;
-                  margin-top: 4px;
-                  margin-bottom: 8px;
-                  padding-left: 8px;
-                  border-left: 2px solid var(--readany-translation-border, #d1d5db);
-                  opacity: 0.85;
-                }
-                .readany-translation[data-hidden="true"] { display: none; }
-                .readany-translation[data-solo="true"] {
-                  color: inherit;
-                  font-size: inherit;
-                  line-height: inherit;
-                  margin-top: 0;
-                  margin-bottom: 0.8em;
-                  padding-left: 0;
-                  border-left: none;
-                  opacity: 1;
-                }
-                [data-translate-id][data-original-hidden="true"] { display: none; }
-              `;
-              doc.head.appendChild(style);
-            }
+            const mutate = () => {
+              // Inject translation CSS once
+              if (!doc.getElementById("readany-chapter-translation-style")) {
+                const style = doc.createElement("style");
+                style.id = "readany-chapter-translation-style";
+                style.textContent = `
+                  .readany-translation {
+                    color: var(--readany-translation-fg, #6b7280);
+                    font-size: 0.9em;
+                    line-height: 1.5;
+                    margin-top: 4px;
+                    margin-bottom: 8px;
+                    padding-left: 8px;
+                    border-left: 2px solid var(--readany-translation-border, #d1d5db);
+                    opacity: 0.85;
+                  }
+                  .readany-translation[data-hidden="true"] { display: none; }
+                  .readany-translation[data-solo="true"] {
+                    color: inherit;
+                    font-size: inherit;
+                    line-height: inherit;
+                    margin-top: 0;
+                    margin-bottom: 0.8em;
+                    padding-left: 0;
+                    border-left: none;
+                    opacity: 1;
+                  }
+                  [data-translate-id][data-original-hidden="true"] { display: none; }
+                `;
+                doc.head.appendChild(style);
+              }
 
-            for (const result of results) {
-              if (!result.translatedText) continue;
-              const el = doc.querySelector(
-                `[data-translate-id="${result.paragraphId}"]`,
-              ) as HTMLElement | null;
-              if (!el) continue;
-              el.setAttribute("data-original-hidden", String(!visibility.originalVisible));
-              // Skip if already injected
-              if (el.nextElementSibling?.classList?.contains("readany-translation")) {
-                const existing = el.nextElementSibling as HTMLElement;
-                existing.setAttribute("data-hidden", String(!visibility.translationVisible));
-                existing.setAttribute(
+              for (const result of results) {
+                if (!result.translatedText) continue;
+                const el = doc.querySelector(
+                  `[data-translate-id="${result.paragraphId}"]`,
+                ) as HTMLElement | null;
+                if (!el) continue;
+                el.setAttribute("data-original-hidden", String(!visibility.originalVisible));
+                // Skip if already injected
+                if (el.nextElementSibling?.classList?.contains("readany-translation")) {
+                  const existing = el.nextElementSibling as HTMLElement;
+                  existing.setAttribute("data-hidden", String(!visibility.translationVisible));
+                  existing.setAttribute(
+                    "data-solo",
+                    String(!visibility.originalVisible && visibility.translationVisible),
+                  );
+                  continue;
+                }
+
+                const div = doc.createElement("div");
+                div.className = "readany-translation";
+                div.setAttribute("data-para-id", result.paragraphId);
+                div.setAttribute("data-hidden", String(!visibility.translationVisible));
+                div.setAttribute(
                   "data-solo",
                   String(!visibility.originalVisible && visibility.translationVisible),
                 );
-                continue;
+                div.textContent = result.translatedText;
+                el.parentNode?.insertBefore(div, el.nextSibling);
               }
 
-              const div = doc.createElement("div");
-              div.className = "readany-translation";
-              div.setAttribute("data-para-id", result.paragraphId);
-              div.setAttribute("data-hidden", String(!visibility.translationVisible));
-              div.setAttribute(
-                "data-solo",
-                String(!visibility.originalVisible && visibility.translationVisible),
-              );
-              div.textContent = result.translatedText;
-              el.parentNode?.insertBefore(div, el.nextSibling);
-            }
-
-            wordWise.current?.invalidate(doc);
+              wordWise.current?.invalidate(doc);
+            };
+            if (renderer?.preserveScrollAnchor) renderer.preserveScrollAnchor(doc, mutate);
+            else mutate();
             await waitForReaderLayoutStable(view);
           } catch (err) {
             console.error("[injectChapterTranslations] Error:", err);
@@ -1919,16 +1921,18 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         removeChapterTranslations: () => {
           try {
             const renderer = viewRef.current?.renderer;
-            const contents = renderer?.getContents?.();
-            if (!contents?.[0]?.doc) return;
-            const doc = contents[0].doc as Document;
+            const doc = getActiveContentDocument(viewRef.current);
+            if (!doc) return;
 
-            const elements = doc.querySelectorAll(".readany-translation");
-            elements.forEach((el) => el.remove());
+            const mutate = () => {
+              for (const element of doc.querySelectorAll(".readany-translation")) element.remove();
 
-            const style = doc.getElementById("readany-chapter-translation-style");
-            style?.remove();
-            wordWise.current?.invalidate(doc);
+              const style = doc.getElementById("readany-chapter-translation-style");
+              style?.remove();
+              wordWise.current?.invalidate(doc);
+            };
+            if (renderer?.preserveScrollAnchor) renderer.preserveScrollAnchor(doc, mutate);
+            else mutate();
           } catch (err) {
             console.error("[removeChapterTranslations] Error:", err);
           }
@@ -1939,28 +1943,24 @@ export const FoliateViewer = forwardRef<FoliateViewerHandle, FoliateViewerProps>
         ) => {
           try {
             const renderer = viewRef.current?.renderer;
-            const contents = renderer?.getContents?.();
-            if (!contents?.[0]?.doc) return;
-            const doc = contents[0].doc as Document;
+            const doc = getActiveContentDocument(viewRef.current);
+            if (!doc) return;
 
-            // Update original paragraphs visibility
-            const originalParagraphs = doc.querySelectorAll("[data-translate-id]");
-            originalParagraphs.forEach((el) => {
-              (el as HTMLElement).setAttribute("data-original-hidden", String(!originalVisible));
-            });
+            const mutate = () => {
+              // Update original paragraphs visibility
+              for (const original of doc.querySelectorAll("[data-translate-id]")) {
+                original.setAttribute("data-original-hidden", String(!originalVisible));
+              }
 
-            // Update translation visibility
-            const translations = doc.querySelectorAll(".readany-translation");
-            translations.forEach((el) => {
-              const translationEl = el as HTMLElement;
-              translationEl.setAttribute("data-hidden", String(!translationVisible));
-              // If only translation is visible (no original), apply solo style
-              translationEl.setAttribute(
-                "data-solo",
-                String(!originalVisible && translationVisible),
-              );
-            });
-            wordWise.current?.invalidate(doc);
+              for (const translation of doc.querySelectorAll(".readany-translation")) {
+                translation.setAttribute("data-hidden", String(!translationVisible));
+                // If only translation is visible (no original), apply solo style
+                translation.setAttribute("data-solo", String(!originalVisible && translationVisible));
+              }
+              wordWise.current?.invalidate(doc);
+            };
+            if (renderer?.preserveScrollAnchor) renderer.preserveScrollAnchor(doc, mutate);
+            else mutate();
           } catch (err) {
             console.error("[applyChapterTranslationVisibility] Error:", err);
           }
@@ -3460,22 +3460,25 @@ function applyRendererSettings(
       renderer.clientWidth || window.innerWidth || document.documentElement?.clientWidth || 1280;
     const margin = settings.pageMargin ?? 40;
     const paper = windowWidth * 0.99;
+    const setAttribute = (name: string, value: string) => {
+      if (renderer.getAttribute(name) !== value) renderer.setAttribute(name, value);
+    };
     if (isSinglePage) {
       // single: outer = col1 (0.5%H + M/2) + side padding (gap_px/2 = M/2)
       //         = M + 0.5%H. max-inline = col3 + g·H with col3 = paper − M.
       const g = margin / paper;
       const inline = paper - margin + g * windowWidth;
-      renderer.setAttribute("max-inline-size", `${inline}px`);
-      renderer.setAttribute("gap", `${g * 100}%`);
+      setAttribute("max-inline-size", `${inline}px`);
+      setAttribute("gap", `${g * 100}%`);
     } else {
       // double: gutter = M and col3 = paper − M → g = 2M/(0.99H + M),
       // max-inline-size = (paper − M + g·H)/2.
       const g = (2 * margin) / (paper + margin);
       const doublePageColumnSize = (paper - margin + g * windowWidth) / 2;
-      renderer.setAttribute("max-inline-size", `${doublePageColumnSize}px`);
-      renderer.setAttribute("gap", `${g * 100}%`);
+      setAttribute("max-inline-size", `${doublePageColumnSize}px`);
+      setAttribute("gap", `${g * 100}%`);
     }
-    renderer.setAttribute("max-block-size", "1440px");
+    setAttribute("max-block-size", "1440px");
     applyReflowLayoutSettings(view, settings);
   }
 
@@ -3487,28 +3490,19 @@ function applyReflowLayoutSettings(view: FoliateView, settings: ViewSettings) {
   const renderer = view.renderer;
   if (!renderer) return;
 
-  renderer.setAttribute(
-    "max-column-count",
-    (settings.paginatedLayout ?? "double") === "single" ? "1" : "2",
-  );
-
-  // Vertical page margins (the horizontal ones come from the gap + max-inline
-  // sizing in applyRendererSettings).
   const margin = settings.pageMargin ?? 40;
-  renderer.setAttribute("margin-top", `${margin}px`);
-  renderer.setAttribute("margin-bottom", `${margin}px`);
-  renderer.setAttribute("margin-left", "0px");
-  renderer.setAttribute("margin-right", "0px");
-
-  if (settings.viewMode === "scroll") {
-    renderer.setAttribute("flow", "scrolled");
-  } else {
-    renderer.removeAttribute("flow");
-  }
-
-  // Force re-render to ensure layout mode change takes effect immediately
-  if (typeof renderer.render === "function") {
-    renderer.render();
+  const attributes = {
+    "max-column-count": (settings.paginatedLayout ?? "double") === "single" ? "1" : "2",
+    "margin-top": `${margin}px`,
+    "margin-bottom": `${margin}px`,
+    "margin-left": "0px",
+    "margin-right": "0px",
+    flow: settings.viewMode === "scroll" ? "scrolled" : null,
+  };
+  for (const [name, value] of Object.entries(attributes)) {
+    if (renderer.getAttribute(name) === value) continue;
+    if (value === null) renderer.removeAttribute(name);
+    else renderer.setAttribute(name, value);
   }
 }
 

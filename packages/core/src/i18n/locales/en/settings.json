@@ -78,7 +78,7 @@
     "volumeButtonsPageTurn": "Volume Buttons Turn Pages",
     "volumeButtonsPageTurnDesc": "While reading, volume keys turn pages",
     "smoothReading": "Smooth Reading",
-    "smoothReadingDesc": "Enable page-turn transition animation and scroll inertia. Disable for better performance on low-end devices",
+    "smoothReadingDesc": "Animate page turns and scroll transitions triggered by taps",
     "followSystemFontScale": "Follow System Font Scale",
     "followSystemFontScaleDesc": "Auto-scale by the OS accessibility font size",
     "fixedLayoutNotice": "PDF is a fixed layout format. Font and layout settings are not available.",

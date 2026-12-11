@@ -291,8 +291,22 @@ export function injectWordWise(
   disposeOverlay(doc);
   const overlay = mountOverlay(doc);
   const win = doc.defaultView;
-  const container = win?.frameElement?.parentElement?.parentElement;
-  const layout = () => scheduleWordWiseLayout(doc);
+  const host = win?.frameElement?.parentElement;
+  const container = host?.parentElement;
+  const renderer = (container?.getRootNode() as ShadowRoot | undefined)?.host;
+  const layout = () => {
+    if (host && container && renderer?.getAttribute("flow") === "scrolled") {
+      const hostSize = host.offsetHeight;
+      const viewport = container.clientHeight;
+      if (hostSize > 0 && viewport > 0) {
+        const offset =
+          host.offsetParent === container ? host.offsetTop : host.offsetTop - container.offsetTop;
+        const scroll = container.scrollTop;
+        if (offset + hostSize < scroll - 2 * viewport || offset > scroll + 3 * viewport) return;
+      }
+    }
+    scheduleWordWiseLayout(doc);
+  };
   const invalidate = () => invalidateWordWiseLayout(doc);
   const onResourceLoad = (event: Event) => {
     if ((event.target as Node | null)?.nodeType === 1) invalidate();
@@ -870,7 +884,7 @@ export function layoutWordWiseGlosses(doc: Document, options?: LayoutOptions, re
     // Reserve more of the buffer after a settled page turn, while letting
     // scrolling and swipes reuse what is already drawn.
     const marginX = options?.refillBuffer && !scrolled ? viewportWidth * 0.5 : 0;
-    const marginY = scrolled ? viewportHeight * (options?.refillBuffer ? 0.5 : 0.25) : 0;
+    const marginY = scrolled ? viewportHeight * (options?.refillBuffer ? 0.5 : 0.1) : 0;
     if (
       visible.left >= renderedWindow.left + (renderedWindow.left > 0 ? marginX : 0) &&
       visible.right <=
