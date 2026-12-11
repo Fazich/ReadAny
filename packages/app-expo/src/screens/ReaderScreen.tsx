@@ -2312,6 +2312,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       />
       {wordWiseTap && (
         <WordWiseCardModal
+          key={wordWiseTap.word}
           tap={wordWiseTap}
           onClose={() => setWordWiseTap(null)}
           onKnown={() => {

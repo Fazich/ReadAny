@@ -30,7 +30,9 @@
       "cacheCleared": "Caché de IA borrada",
       "cacheError": "No se pudo borrar la caché de IA",
       "markKnown": "Marcar como conocida",
-      "askAI": "Preguntar a la IA"
+      "askAI": "Preguntar a la IA",
+      "pronounce": "Pronunciar",
+      "pronounceFailed": "No hay ninguna voz en inglés disponible en este dispositivo"
     },
     "untitled": "Sin título",
     "loadingBook": "Cargando libro...",

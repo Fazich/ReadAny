@@ -30,7 +30,9 @@
       "cacheCleared": "AI cache cleared",
       "cacheError": "Could not clear the AI cache",
       "markKnown": "Mark as known",
-      "askAI": "Ask AI"
+      "askAI": "Ask AI",
+      "pronounce": "Pronounce",
+      "pronounceFailed": "No English voice is available on this device"
     },
     "untitled": "Untitled",
     "loadingBook": "Loading book...",

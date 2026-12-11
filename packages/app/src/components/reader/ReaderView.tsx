@@ -3039,6 +3039,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
 
           {wordWiseTap && (
             <WordWiseCardPopover
+              key={wordWiseTap.word}
               tap={wordWiseTap}
               onClose={() => setWordWiseTap(null)}
               onKnown={() => {

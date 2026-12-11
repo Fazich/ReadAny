@@ -30,7 +30,9 @@
       "cacheCleared": "Cache IA effacé",
       "cacheError": "Impossible d’effacer le cache IA",
       "markKnown": "Marquer comme connu",
-      "askAI": "Demander à l’IA"
+      "askAI": "Demander à l’IA",
+      "pronounce": "Prononcer",
+      "pronounceFailed": "Aucune voix anglaise n’est disponible sur cet appareil"
     },
     "untitled": "Sans titre",
     "loadingBook": "Chargement du livre...",

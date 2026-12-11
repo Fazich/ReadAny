@@ -97,6 +97,10 @@ class SystemTtsSynthesisModule : Module() {
         while (pendingRequests.isNotEmpty()) {
           pendingRequests.removeFirst().promise.reject(error)
         }
+        // 初始化期间入队的音色查询同样要结算，否则调用方会一直挂着。
+        while (pendingVoicePromises.isNotEmpty()) {
+          pendingVoicePromises.removeFirst().reject(error)
+        }
         return@TextToSpeech
       }
 

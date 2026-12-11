@@ -30,7 +30,9 @@
       "cacheCleared": "已清除 AI 缓存",
       "cacheError": "无法清除 AI 缓存",
       "markKnown": "已掌握，不再提示",
-      "askAI": "问 AI"
+      "askAI": "问 AI",
+      "pronounce": "发音",
+      "pronounceFailed": "当前设备没有可用的英文语音"
     },
     "untitled": "无标题",
     "loadingBook": "正在加载书籍...",

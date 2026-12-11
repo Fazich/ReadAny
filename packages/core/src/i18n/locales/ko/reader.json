@@ -30,7 +30,9 @@
       "cacheCleared": "AI 캐시를 지웠습니다",
       "cacheError": "AI 캐시를 지울 수 없습니다",
       "markKnown": "아는 단어로 표시",
-      "askAI": "AI에 질문"
+      "askAI": "AI에 질문",
+      "pronounce": "발음",
+      "pronounceFailed": "이 기기에서 영어 음성을 사용할 수 없습니다"
     },
     "untitled": "제목 없음",
     "loadingBook": "책 로딩 중...",

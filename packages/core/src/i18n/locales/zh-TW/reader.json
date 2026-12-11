@@ -30,7 +30,9 @@
       "cacheCleared": "已清除 AI 快取",
       "cacheError": "無法清除 AI 快取",
       "markKnown": "已掌握，不再提示",
-      "askAI": "問 AI"
+      "askAI": "問 AI",
+      "pronounce": "發音",
+      "pronounceFailed": "目前裝置沒有可用的英文語音"
     },
     "untitled": "無標題",
     "loadingBook": "正在載入書籍...",
