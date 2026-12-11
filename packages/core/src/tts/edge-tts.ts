@@ -7,7 +7,7 @@
  * Audio format: audio-24khz-48kbitrate-mono-mp3 (MP3, 24kHz, 48kbps, mono).
  */
 
-import { getPlatformService } from "../services/platform";
+import { type IWebSocket, getPlatformService } from "../services/platform";
 import {
   type EdgeTTSMetadataEvent,
   parseEdgeTTSMetadataBody,
@@ -428,12 +428,22 @@ function touchEdgeTTSAudioCache(key: string, audioData: ArrayBuffer) {
   }
 }
 
+export interface EdgeTTSRequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** Defaults to true. Set false to bypass the shared audio and in-flight caches. */
+  cache?: boolean;
+}
+
+function createAbortError(): Error {
+  return Object.assign(new Error("Edge TTS request aborted"), { name: "AbortError" });
+}
+
 /**
- * Phase 1 spike: optional callbacks/overrides that let callers observe metadata
- * frames (WordBoundary / Bookmark) and inject custom SSML. Existing playback
- * code does not use these — see {@link fetchEdgeTTSAudioWithMetadata}.
+ * Optional callbacks and overrides for observing metadata frames and injecting SSML.
+ * See {@link fetchEdgeTTSAudioWithMetadata}.
  */
-export interface EdgeTTSCoreOptions {
+export interface EdgeTTSCoreOptions extends EdgeTTSRequestOptions {
   /** Fired for each parsed metadata event (WordBoundary / Bookmark / SentenceBoundary). */
   onMetadata?: (event: EdgeTTSMetadataEvent) => void;
   /** Override the SSML sent to the server. Use to inject `<bookmark>` etc. */
@@ -456,6 +466,8 @@ async function fetchEdgeTTSAudioCore(
   payload: EdgeTTSPayload,
   options: EdgeTTSCoreOptions = {},
 ): Promise<ArrayBuffer> {
+  const { signal, timeoutMs = 30_000 } = options;
+  if (signal?.aborted) throw createAbortError();
   const platform = getPlatformService();
 
   const connectId = randomHex(16);
@@ -516,129 +528,145 @@ async function fetchEdgeTTSAudioCore(
   );
 
   return new Promise((resolve, reject) => {
-    platform
-      .createWebSocket(url, { headers })
-      .then((ws) => {
-        let audioData = new ArrayBuffer(0);
-        let settled = false;
-        // Capture diagnostic frames so error messages can include the
-        // server's actual reason instead of a generic "no audio". The Edge
-        // server emits Path:response (success/error JSON) and Path:turn.end
-        // even when synthesis produces 0 bytes — usually with the error in
-        // the response body.
-        let lastResponseBody = "";
+    let socket: IWebSocket | undefined;
+    let settled = false;
+    const closeSocket = async (ws: IWebSocket) => {
+      try {
+        await ws.close();
+      } catch (error) {
+        console.warn("[Edge TTS] WebSocket close failed:", error);
+      }
+    };
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+      fn();
+    };
+    const fail = (error: Error) =>
+      settle(() => {
+        reject(error);
+        if (socket) void closeSocket(socket);
+      });
+    const onAbort = () => fail(createAbortError());
+    const timeout = setTimeout(() => {
+      fail(new Error(`Edge TTS WebSocket timeout (${timeoutMs / 1_000}s)`));
+    }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
 
-        const timeout = setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            ws.close();
-            reject(new Error("Edge TTS WebSocket timeout (30s)"));
-          }
-        }, 30_000);
+    const connect = async () => {
+      const ws = await platform.createWebSocket(url, { headers });
+      if (settled) {
+        void closeSocket(ws);
+        return;
+      }
+      socket = ws;
+      let audioData = new ArrayBuffer(0);
+      // Capture diagnostic frames so error messages can include the
+      // server's actual reason instead of a generic "no audio". The Edge
+      // server emits Path:response (success/error JSON) and Path:turn.end
+      // even when synthesis produces 0 bytes — usually with the error in
+      // the response body.
+      let lastResponseBody = "";
 
-        const settle = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timeout);
-          fn();
-        };
+      const buildNoAudioError = () => {
+        const textPreview = ssml.length > 80 ? `${ssml.slice(0, 80)}…` : ssml;
+        const responseInfo = lastResponseBody
+          ? ` server response: ${lastResponseBody.slice(0, 200)}`
+          : "";
+        return new Error(`Edge TTS returned no audio.${responseInfo} ssml="${textPreview}"`);
+      };
 
-        const buildNoAudioError = () => {
-          const textPreview = ssml.length > 80 ? `${ssml.slice(0, 80)}…` : ssml;
-          const responseInfo = lastResponseBody
-            ? ` server response: ${lastResponseBody.slice(0, 200)}`
-            : "";
-          return new Error(`Edge TTS returned no audio.${responseInfo} ssml="${textPreview}"`);
-        };
+      ws.onMessage((data) => {
+        if (settled) return;
+        try {
+          if (typeof data === "string") {
+            // Capture the response body for diagnostics — emitted by the
+            // server before turn.end, success or failure. Cheap to parse:
+            // a single substring + indexOf.
+            const responseIdx = data.search(/Path:\s*response\b/i);
+            if (responseIdx >= 0) {
+              const sep = data.indexOf("\r\n\r\n", responseIdx);
+              if (sep >= 0) lastResponseBody = data.slice(sep + 4).trim();
+            }
 
-        ws.onMessage((data) => {
-          try {
-            if (typeof data === "string") {
-              // Capture the response body for diagnostics — emitted by the
-              // server before turn.end, success or failure. Cheap to parse:
-              // a single substring + indexOf.
-              const responseIdx = data.search(/Path:\s*response\b/i);
-              if (responseIdx >= 0) {
-                const sep = data.indexOf("\r\n\r\n", responseIdx);
-                if (sep >= 0) lastResponseBody = data.slice(sep + 4).trim();
+            // Fast path for turn.end — preserves pre-Phase-1 behavior so this
+            // check stays cheap when no metadata callback is registered.
+            if (data.includes("Path:turn.end") || data.includes("Path: turn.end")) {
+              if (!audioData.byteLength) {
+                return fail(buildNoAudioError());
               }
+              return settle(() => {
+                resolve(audioData);
+                void closeSocket(ws);
+              });
+            }
 
-              // Fast path for turn.end — preserves pre-Phase-1 behavior so this
-              // check stays cheap when no metadata callback is registered.
-              if (data.includes("Path:turn.end") || data.includes("Path: turn.end")) {
-                ws.close();
-                if (!audioData.byteLength) {
-                  return settle(() => reject(buildNoAudioError()));
+            // Phase 1: parse text frames so callers can observe WordBoundary /
+            // Bookmark events. When no callbacks are set this is a no-op aside
+            // from the parse itself, which is cheap (a string split + JSON.parse).
+            if (options.onMetadata || options.onUnknownTextFrame) {
+              const frame = parseEdgeTTSTextFrame(data);
+              const path = frame?.path?.toLowerCase() ?? "";
+              if (frame && path.startsWith("audio.metadata")) {
+                if (options.onMetadata) {
+                  const events = parseEdgeTTSMetadataBody(frame.body);
+                  for (const ev of events) options.onMetadata(ev);
                 }
-                return settle(() => resolve(audioData));
-              }
-
-              // Phase 1: parse text frames so callers can observe WordBoundary /
-              // Bookmark events. When no callbacks are set this is a no-op aside
-              // from the parse itself, which is cheap (a string split + JSON.parse).
-              if (options.onMetadata || options.onUnknownTextFrame) {
-                const frame = parseEdgeTTSTextFrame(data);
-                const path = frame?.path?.toLowerCase() ?? "";
-                if (frame && path.startsWith("audio.metadata")) {
-                  if (options.onMetadata) {
-                    const events = parseEdgeTTSMetadataBody(frame.body);
-                    for (const ev of events) options.onMetadata(ev);
-                  }
-                } else if (options.onUnknownTextFrame) {
-                  options.onUnknownTextFrame(data);
-                }
-              }
-            } else {
-              const bytes = new Uint8Array(data);
-              if (bytes.length < 2) return;
-              const headerLength = (bytes[0] << 8) | bytes[1];
-              if (bytes.length > headerLength + 2) {
-                const newBody = bytes.slice(2 + headerLength);
-                const merged = new Uint8Array(audioData.byteLength + newBody.byteLength);
-                merged.set(new Uint8Array(audioData), 0);
-                merged.set(newBody, audioData.byteLength);
-                audioData = merged.buffer;
+              } else if (options.onUnknownTextFrame) {
+                options.onUnknownTextFrame(data);
               }
             }
-          } catch (err) {
-            console.error("[Edge TTS] message handling error:", err);
+          } else {
+            const bytes = new Uint8Array(data);
+            if (bytes.length < 2) return;
+            const headerLength = (bytes[0] << 8) | bytes[1];
+            if (bytes.length > headerLength + 2) {
+              const newBody = bytes.slice(2 + headerLength);
+              const merged = new Uint8Array(audioData.byteLength + newBody.byteLength);
+              merged.set(new Uint8Array(audioData), 0);
+              merged.set(newBody, audioData.byteLength);
+              audioData = merged.buffer;
+            }
           }
-        });
+        } catch (err) {
+          console.error("[Edge TTS] message handling error:", err);
+        }
+      });
 
-        ws.onError((error) => {
+      ws.onError((error) => {
+        fail(
+          new Error(
+            `Edge TTS WebSocket error: ${formatEdgeTTSError(error)}${
+              lastResponseBody ? ` (last response: ${lastResponseBody.slice(0, 200)})` : ""
+            }`,
+          ),
+        );
+      });
+
+      ws.onClose(() => {
+        if (!audioData.byteLength) {
           settle(() =>
             reject(
               new Error(
-                `Edge TTS WebSocket error: ${formatEdgeTTSError(error)}${
+                `Edge TTS WebSocket closed without audio data${
                   lastResponseBody ? ` (last response: ${lastResponseBody.slice(0, 200)})` : ""
                 }`,
               ),
             ),
           );
-        });
-
-        ws.onClose(() => {
-          if (!audioData.byteLength) {
-            settle(() =>
-              reject(
-                new Error(
-                  `Edge TTS WebSocket closed without audio data${
-                    lastResponseBody ? ` (last response: ${lastResponseBody.slice(0, 200)})` : ""
-                  }`,
-                ),
-              ),
-            );
-          } else {
-            settle(() => resolve(audioData));
-          }
-        });
-
-        ws.send(configMsg);
-        ws.send(ssmlMsg);
-      })
-      .catch((error) => {
-        reject(new Error(`Edge TTS WebSocket error: ${formatEdgeTTSError(error)}`));
+        } else {
+          settle(() => resolve(audioData));
+        }
       });
+
+      ws.send(configMsg);
+      ws.send(ssmlMsg);
+    };
+    void connect().catch((error) => {
+      fail(new Error(`Edge TTS WebSocket error: ${formatEdgeTTSError(error)}`));
+    });
   });
 }
 
@@ -650,11 +678,15 @@ async function fetchEdgeTTSAudioCore(
  *
  * This is the cache-eligible production path. Behavior matches pre-Phase-1.
  */
-async function fetchEdgeTTSAudioUncached(payload: EdgeTTSPayload): Promise<ArrayBuffer> {
-  return fetchEdgeTTSAudioCore(payload);
-}
+export async function fetchEdgeTTSAudio(
+  payload: EdgeTTSPayload,
+  options?: EdgeTTSRequestOptions,
+): Promise<ArrayBuffer> {
+  if (options?.signal?.aborted) throw createAbortError();
+  if (options?.cache === false) {
+    return cloneAudioBuffer(await fetchEdgeTTSAudioCore(payload, options));
+  }
 
-export async function fetchEdgeTTSAudio(payload: EdgeTTSPayload): Promise<ArrayBuffer> {
   const cacheKey = getEdgeTTSPayloadKey(payload);
   const cachedAudio = edgeTtsAudioCache.get(cacheKey);
   if (cachedAudio) {
@@ -662,20 +694,23 @@ export async function fetchEdgeTTSAudio(payload: EdgeTTSPayload): Promise<ArrayB
     return cloneAudioBuffer(cachedAudio);
   }
 
+  const fetchAndCache = async () => {
+    const audioData = await fetchEdgeTTSAudioCore(payload, options);
+    touchEdgeTTSAudioCache(cacheKey, audioData);
+    return audioData;
+  };
+  if (options?.signal || options?.timeoutMs !== undefined) {
+    return cloneAudioBuffer(await fetchAndCache());
+  }
+
   const inflight = edgeTtsInflightCache.get(cacheKey);
   if (inflight) {
     return cloneAudioBuffer(await inflight);
   }
 
-  const request = fetchEdgeTTSAudioUncached(payload)
-    .then((audioData) => {
-      const cachedCopy = audioData.slice(0);
-      touchEdgeTTSAudioCache(cacheKey, cachedCopy);
-      return cachedCopy;
-    })
-    .finally(() => {
-      edgeTtsInflightCache.delete(cacheKey);
-    });
+  const request = fetchAndCache().finally(() => {
+    edgeTtsInflightCache.delete(cacheKey);
+  });
 
   edgeTtsInflightCache.set(cacheKey, request);
   return cloneAudioBuffer(await request);

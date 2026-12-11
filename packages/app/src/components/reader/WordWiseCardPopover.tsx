@@ -2,15 +2,38 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { speakEnglishWord, stopSpeakingWord } from "@/lib/tts/speak-word";
 import { useTTSStore } from "@/stores/tts-store";
+import { cn } from "@readany/core/utils";
 import {
   type WordWiseTap,
   isCustomOnlyWordWiseTap,
   normalizeWordKey,
 } from "@readany/core/wordwise/dictionary";
-import { Square, Volume2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+
+function PronounceVolumeIcon({ speaking }: { speaking: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" />
+      <path d="M16 9a5 5 0 0 1 0 6" className={speaking ? "wordwise-sound-wave-1" : undefined} />
+      <path
+        d="M19.364 18.364a9 9 0 0 0 0-12.728"
+        className={speaking ? "wordwise-sound-wave-2" : undefined}
+      />
+    </svg>
+  );
+}
 
 export function WordWiseCardPopover({
   tap,
@@ -71,12 +94,16 @@ export function WordWiseCardPopover({
           <Button
             size="icon"
             variant="ghost"
-            className="size-8 shrink-0"
+            className={cn(
+              "size-8 shrink-0 rounded-full",
+              speaking && "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary",
+            )}
             aria-label={t("reader.wordwise.pronounce")}
+            aria-pressed={speaking}
             disabled={ttsActive}
             onClick={togglePronounce}
           >
-            {speaking ? <Square className="text-primary" /> : <Volume2 />}
+            <PronounceVolumeIcon speaking={speaking} />
           </Button>
         </div>
         <p className="text-sm font-medium">

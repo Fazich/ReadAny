@@ -8,6 +8,7 @@ declare class SystemTtsSynthesisModule extends NativeModule {
       name: string;
       language: string;
       quality: "Default" | "Enhanced";
+      localService?: boolean;
     }>
   >;
   synthesizeToFile(

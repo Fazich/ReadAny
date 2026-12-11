@@ -1,50 +1,167 @@
-/**
- * 单词发音 — 直接用浏览器 speechSynthesis（系统语音），固定英文音色与慢速。
- *
- * 不走听书用的 BrowserTTSPlayer，因此不会建立听书会话、不会改动 tts-store；
- * 但两者共用同一个 speechSynthesis 队列，所以只在听书完全停止时才允许发音（见卡片组件）。
- */
+import {
+  type PlayWordMp3Result,
+  pronounceEnglishWord,
+  selectBestEnglishSystemVoice,
+} from "@readany/core/tts";
 
+let activeRequest = 0;
+let activeController: AbortController | null = null;
+let activeSource: AudioBufferSourceNode | null = null;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
+let audioContext: AudioContext | null = null;
 
-function isSupported(): boolean {
-  return typeof window !== "undefined" && "speechSynthesis" in window;
-}
-
-/** 朗读单个英文单词；播完或被取消时回调 onDone，系统语音不可用或真实报错时回调 onError。 */
-export function speakEnglishWord(word: string, onDone: () => void, onError: () => void): void {
-  if (!isSupported()) {
-    onError();
-    return;
+async function ensureRunningAudioContext(): Promise<AudioContext | null> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!audioContext || audioContext.state === "closed") audioContext = new AudioContext();
+    const context = audioContext;
+    if (context.state !== "running") {
+      const resumed = await Promise.race([
+        context.resume().then(() => true),
+        new Promise<false>((resolve) => {
+          timeout = setTimeout(() => resolve(false), 500);
+        }),
+      ]);
+      if (!resumed) return null;
+    }
+    return context.state === "running" ? context : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
   }
-  stopSpeakingWord();
-  const utterance = new SpeechSynthesisUtterance(word);
-  utterance.lang = "en-US";
-  utterance.rate = 0.9;
-  const englishVoice = window.speechSynthesis
-    .getVoices()
-    .find((voice) => voice.lang.toLowerCase().startsWith("en"));
-  if (englishVoice) utterance.voice = englishVoice;
-
-  // 只有当前请求的回调才算数：取消或关闭卡片后，旧朗读的事件不能再影响界面状态。
-  const finish = (failed: boolean) => {
-    if (activeUtterance !== utterance) return;
-    activeUtterance = null;
-    if (failed) onError();
-    else onDone();
-  };
-  utterance.onend = () => finish(false);
-  utterance.onerror = (event) => {
-    // 主动停止会被 WebView 报告成 canceled / interrupted，这不是发音故障。
-    finish(event.error !== "canceled" && event.error !== "interrupted");
-  };
-  activeUtterance = utterance;
-  window.speechSynthesis.speak(utterance);
 }
 
-/** 只取消本模块发起的单词朗读，不会打断听书。 */
+function waitForVoices(synthesis: SpeechSynthesis, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timeout);
+      synthesis.removeEventListener("voiceschanged", finish);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timeout = setTimeout(finish, 300);
+    synthesis.addEventListener("voiceschanged", finish, { once: true });
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
 export function stopSpeakingWord(): void {
-  if (!activeUtterance) return;
-  activeUtterance = null;
-  if (isSupported()) window.speechSynthesis.cancel();
+  activeRequest += 1;
+  activeController?.abort();
+  activeController = null;
+}
+
+export function speakEnglishWord(word: string, onDone: () => void, onError: () => void): void {
+  stopSpeakingWord();
+  const request = activeRequest;
+  const controller = new AbortController();
+  activeController = controller;
+  const { signal } = controller;
+  const isStale = () => request !== activeRequest || signal.aborted;
+  // Start creation/resume while the click still grants user activation.
+  const contextReady = ensureRunningAudioContext();
+
+  const playMp3 = async (audio: ArrayBuffer): Promise<PlayWordMp3Result> => {
+    const context = await contextReady;
+    if (isStale()) return "aborted";
+    if (!context || context.state !== "running") return "unavailable";
+
+    try {
+      const buffer = await context.decodeAudioData(audio.slice(0));
+      if (isStale()) return "aborted";
+      if (context.state !== "running") return "unavailable";
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      return await new Promise<PlayWordMp3Result>((resolve) => {
+        const finish = (result: PlayWordMp3Result) => {
+          if (activeSource !== source) return;
+          activeSource = null;
+          source.onended = null;
+          signal.removeEventListener("abort", onAbort);
+          source.disconnect();
+          resolve(result);
+        };
+        const onAbort = () => {
+          try {
+            source.stop();
+          } catch (error) {
+            console.warn("[WordWise] Failed to stop pronunciation audio", error);
+          }
+          finish("aborted");
+        };
+        activeSource = source;
+        source.onended = () => finish(isStale() ? "aborted" : "played");
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          source.connect(context.destination);
+          source.start();
+        } catch {
+          finish("unavailable");
+        }
+      });
+    } catch {
+      return isStale() ? "aborted" : "invalid_audio";
+    }
+  };
+
+  const playSystem = async (): Promise<boolean> => {
+    if (isStale() || typeof window === "undefined" || !window.speechSynthesis) return false;
+    const synthesis = window.speechSynthesis;
+    let voices = synthesis.getVoices();
+    if (!voices.length) {
+      await waitForVoices(synthesis, signal);
+      if (isStale()) return false;
+      voices = synthesis.getVoices();
+    }
+    const selected = selectBestEnglishSystemVoice(
+      voices.map((voice) => ({
+        voice,
+        id: voice.voiceURI,
+        name: voice.name,
+        lang: voice.lang,
+        localService: voice.localService,
+        isDefault: voice.default,
+      })),
+    );
+    const utterance = new SpeechSynthesisUtterance(word.trim());
+    utterance.lang = "en-US";
+    utterance.rate = 1.0;
+    if (selected) utterance.voice = selected.voice;
+
+    return new Promise((resolve) => {
+      const finish = (played: boolean) => {
+        if (activeUtterance !== utterance) return;
+        activeUtterance = null;
+        utterance.onend = null;
+        utterance.onerror = null;
+        signal.removeEventListener("abort", onAbort);
+        resolve(played);
+      };
+      const onAbort = () => {
+        finish(false);
+        synthesis.cancel();
+      };
+      activeUtterance = utterance;
+      utterance.onend = () => finish(true);
+      utterance.onerror = (event) => {
+        finish(event.error === "canceled" || event.error === "interrupted");
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        synthesis.speak(utterance);
+      } catch {
+        finish(false);
+      }
+    });
+  };
+
+  void pronounceEnglishWord(word, { signal, playMp3, playSystem })
+    .catch(() => "failed" as const)
+    .then((result) => {
+      if (isStale()) return;
+      activeController = null;
+      if (result === "failed") onError();
+      else onDone();
+    });
 }

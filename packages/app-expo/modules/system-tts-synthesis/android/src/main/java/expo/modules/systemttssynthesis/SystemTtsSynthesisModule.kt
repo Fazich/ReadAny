@@ -142,6 +142,7 @@ class SystemTtsSynthesisModule : Module() {
           "name" to voice.name,
           "language" to voice.locale.toLanguageTag(),
           "quality" to if (voice.quality > Voice.QUALITY_NORMAL) "Enhanced" else "Default",
+          "localService" to !voice.isNetworkConnectionRequired,
         )
       } ?: emptyList()
     } catch (_: Exception) {

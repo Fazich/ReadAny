@@ -646,3 +646,42 @@ div.driver-overlay {
 .textLayer.selecting .endOfContent {
   top: 0;
 }
+
+@keyframes wordwise-sound-wave-1 {
+  0%,
+  66% {
+    opacity: 1;
+  }
+  67%,
+  100% {
+    opacity: 0.2;
+  }
+}
+
+@keyframes wordwise-sound-wave-2 {
+  0%,
+  32%,
+  67%,
+  100% {
+    opacity: 0.2;
+  }
+  33%,
+  66% {
+    opacity: 1;
+  }
+}
+
+.wordwise-sound-wave-1 {
+  animation: wordwise-sound-wave-1 900ms steps(1) infinite;
+}
+
+.wordwise-sound-wave-2 {
+  animation: wordwise-sound-wave-2 900ms steps(1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wordwise-sound-wave-1,
+  .wordwise-sound-wave-2 {
+    animation: none;
+  }
+}

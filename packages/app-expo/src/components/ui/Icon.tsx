@@ -2,6 +2,7 @@
  * Simple SVG icons matching the lucide-react icons used in Tauri mobile app.
  * Built with react-native-svg for native performance.
  */
+import { useEffect, useState } from "react";
 import Svg, { Path, Circle, Line, Rect, Polyline, Polygon } from "react-native-svg";
 
 interface IconProps {
@@ -16,8 +17,10 @@ const defaultProps: Required<IconProps> = {
   strokeWidth: 2,
 };
 
-function icon(pathData: (p: Required<IconProps>) => React.ReactNode) {
-  return function IconComponent(props: IconProps) {
+function icon<Props extends IconProps = IconProps>(
+  pathData: (p: Required<IconProps> & Props) => React.ReactNode,
+) {
+  return function IconComponent(props: Props) {
     const p = { ...defaultProps, ...props };
     return (
       <Svg
@@ -223,13 +226,28 @@ export const DatabaseIcon = icon(() => (
   </>
 ));
 
-export const Volume2Icon = icon(() => (
+const VolumeIcon = icon<IconProps & { waves?: number }>(({ waves = 2 }) => (
   <>
     <Path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" />
-    <Path d="M16 9a5 5 0 0 1 0 6" />
-    <Path d="M19.364 18.364a9 9 0 0 0 0-12.728" />
+    <Path d="M16 9a5 5 0 0 1 0 6" strokeOpacity={waves >= 1 ? 1 : 0.2} />
+    <Path d="M19.364 18.364a9 9 0 0 0 0-12.728" strokeOpacity={waves >= 2 ? 1 : 0.2} />
   </>
 ));
+
+export const Volume2Icon = VolumeIcon;
+
+function AnimatedVolumeIcon(props: IconProps) {
+  const [frame, setFrame] = useState(0);
+  useEffect(() => {
+    const interval = setInterval(() => setFrame((previous) => (previous + 1) % 3), 300);
+    return () => clearInterval(interval);
+  }, []);
+  return <VolumeIcon {...props} waves={(frame + 1) % 3} />;
+}
+
+export function SpeakingVolumeIcon({ speaking, ...props }: IconProps & { speaking: boolean }) {
+  return speaking ? <AnimatedVolumeIcon {...props} /> : <Volume2Icon {...props} />;
+}
 
 export const HeadphonesIcon = icon(() => (
   <Path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3" />

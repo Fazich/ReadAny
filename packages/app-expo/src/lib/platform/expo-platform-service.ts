@@ -380,11 +380,29 @@ export class ExpoPlatformService implements IPlatformService {
     onDownloadProgress?: (loaded: number, total: number) => void,
   ): Promise<Response> {
     return new Promise((resolve, reject) => {
+      const signal = options?.signal;
+      const abortError = () =>
+        Object.assign(new Error("XHR request aborted"), { name: "AbortError" });
+      if (signal?.aborted) {
+        reject(abortError());
+        return;
+      }
       const xhr = new XMLHttpRequest();
       const method = options?.method || "GET";
       let settled = false;
       let didTimeout = false;
       let didNetworkError = false;
+
+      const settle = () => {
+        settled = true;
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settle();
+        reject(abortError());
+        xhr.abort();
+      };
 
       xhr.open(method, url, true);
       xhr.responseType = responseType;
@@ -409,7 +427,7 @@ export class ExpoPlatformService implements IPlatformService {
         if (settled || xhr.readyState !== XMLHttpRequest.DONE) return;
 
         if (xhr.status === 0) {
-          settled = true;
+          settle();
           if (didTimeout) {
             reject(new Error(`XHR request timeout (${timeoutMs}ms): ${method} ${url}`));
             return;
@@ -419,7 +437,7 @@ export class ExpoPlatformService implements IPlatformService {
           return;
         }
 
-        settled = true;
+        settle();
         try {
           let textResponse = "";
           if (typeof xhr.response === "string") {
@@ -489,30 +507,32 @@ export class ExpoPlatformService implements IPlatformService {
       xhr.onerror = () => {
         if (settled) return;
         didNetworkError = true;
-        settled = true;
+        settle();
         reject(new Error(`XHR request failed: ${method} ${url}`));
       };
 
       xhr.ontimeout = () => {
         if (settled) return;
         didTimeout = true;
-        settled = true;
+        settle();
         reject(new Error(`XHR request timeout (${timeoutMs}ms): ${method} ${url}`));
       };
 
-      // Send request
-      if (options?.body) {
-        if (typeof options.body === "string") {
-          xhr.send(options.body);
-        } else if (options.body instanceof ArrayBuffer) {
-          xhr.send(options.body);
-        } else if (options.body instanceof Uint8Array) {
-          xhr.send(options.body);
+      xhr.onabort = () => {
+        if (settled) return;
+        settle();
+        reject(abortError());
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        if (options?.body) {
+          xhr.send(options.body as XMLHttpRequestBodyInit);
         } else {
-          xhr.send(options.body as any);
+          xhr.send();
         }
-      } else {
-        xhr.send();
+      } catch (error) {
+        settle();
+        reject(error);
       }
     });
   }

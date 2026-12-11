@@ -43,6 +43,18 @@ export { compareVoiceLanguage, getLocaleDisplayLabel, groupEdgeTTSVoices } from 
 // Edge TTS
 export { fetchEdgeTTSAudio, EDGE_TTS_VOICES } from "./edge-tts";
 export type { EdgeTTSVoice, EdgeTTSPayload } from "./edge-tts";
+export type {
+  PlayWordMp3Result,
+  PronounceWordOptions,
+  PronounceWordResult,
+  SystemEnglishVoiceCandidate,
+} from "./word-pronunciation";
+export {
+  clearWordPronunciationCache,
+  isValidMp3Audio,
+  pronounceEnglishWord,
+  selectBestEnglishSystemVoice,
+} from "./word-pronunciation";
 
 // Players
 export {

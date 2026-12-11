@@ -10,6 +10,7 @@ export interface NativeSystemVoiceOption {
   label: string;
   lang: string;
   quality?: string;
+  localService?: boolean;
 }
 
 export async function getSystemVoiceOptionsAsync(): Promise<NativeSystemVoiceOption[]> {
@@ -29,6 +30,10 @@ export async function getSystemVoiceOptionsAsync(): Promise<NativeSystemVoiceOpt
         label: voice.name || voice.identifier,
         lang: voice.language || "und",
         quality: voice.quality,
+        localService:
+          "localService" in voice && typeof voice.localService === "boolean"
+            ? voice.localService
+            : undefined,
       };
       const existing = deduped.get(option.id);
       if (!existing || (existing.quality !== "Enhanced" && option.quality === "Enhanced")) {

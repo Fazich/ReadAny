@@ -1,8 +1,8 @@
-import { SquareIcon, Volume2Icon } from "@/components/ui/Icon";
+import { SpeakingVolumeIcon } from "@/components/ui/Icon";
 import { SheetShell, type SheetShellHandle } from "@/components/ui/SheetShell";
 import { speakEnglishWord, stopSpeakingWord } from "@/lib/platform/speak-word";
 import { useTTSStore } from "@/stores";
-import { useColors } from "@/styles/theme";
+import { useColors, withOpacity } from "@/styles/theme";
 import {
   type WordWiseTap,
   isCustomOnlyWordWiseTap,
@@ -62,19 +62,22 @@ export function WordWiseCardModal({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("reader.wordwise.pronounce")}
-            accessibilityState={{ disabled: ttsActive }}
+            accessibilityState={{ disabled: ttsActive, busy: speaking }}
             disabled={ttsActive}
+            hitSlop={4}
             onPress={togglePronounce}
-            style={styles.pronounce}
+            style={[
+              styles.pronounce,
+              speaking && { backgroundColor: withOpacity(colors.primary, 0.12) },
+            ]}
           >
-            {speaking ? (
-              <SquareIcon size={18} color={colors.primary} />
-            ) : (
-              <Volume2Icon
-                size={20}
-                color={ttsActive ? colors.mutedForeground : colors.foreground}
-              />
-            )}
+            <SpeakingVolumeIcon
+              size={20}
+              speaking={speaking}
+              color={
+                speaking ? colors.primary : ttsActive ? colors.mutedForeground : colors.foreground
+              }
+            />
           </Pressable>
         </View>
         {pronounceFailed && (
@@ -132,7 +135,13 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerText: { flex: 1 },
-  pronounce: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
+  pronounce: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   word: { fontSize: 28, fontWeight: "600", marginBottom: 2 },
   gloss: { fontSize: 16, fontWeight: "600" },
   detail: {
