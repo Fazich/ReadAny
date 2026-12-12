@@ -47,18 +47,11 @@ import {
   REMOTE_BOOKS_ROOT,
   REMOTE_COVERS,
   REMOTE_FILES,
+  type SyncFilesOptions,
   type SyncProgress,
 } from "./sync-types";
 
-export interface SyncFilesOptions {
-  forceUploadAll?: boolean;
-  forceDownloadAll?: boolean;
-  downloadRemoteBooks?: boolean;
-  disableUploads?: boolean;
-  disableRemoteDeletes?: boolean;
-  /** Concurrent transfers per phase (1-6). Default 2; keep low for weak gateways. */
-  concurrency?: number;
-}
+export type { SyncFilesOptions } from "./sync-types";
 
 /**
  * Sync book files and covers between local and remote.

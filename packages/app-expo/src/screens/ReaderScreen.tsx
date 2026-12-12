@@ -249,7 +249,7 @@ export function ReaderScreen({ route, navigation }: Props) {
   const [tocActiveTab, setTocActiveTab] = useState<"toc" | "bookmarks">("toc");
   const [showSettings, setShowSettings] = useState(false);
   const [translationText, setTranslationText] = useState<string | null>(null);
-  const showTranslation = translationText !== null;
+  const showTranslation = Boolean(translationText);
   const [showTTS, setShowTTS] = useState(false);
   const [showChapterTranslation, setShowChapterTranslation] = useState(false);
   const [showWordWise, setShowWordWise] = useState(false);
@@ -1885,7 +1885,7 @@ export function ReaderScreen({ route, navigation }: Props) {
               });
             }}
             onTranslate={(text) => {
-              setTranslationText(text);
+              setTranslationText(text || null);
             }}
             existingHighlight={
               existingSelectionHighlight
@@ -2291,7 +2291,7 @@ export function ReaderScreen({ route, navigation }: Props) {
       />
 
       {/* ─── Translation Panel ─── */}
-      {!!translationText && (
+      {showTranslation && translationText && (
         <TranslationPanel text={translationText} onClose={() => setTranslationText(null)} />
       )}
 

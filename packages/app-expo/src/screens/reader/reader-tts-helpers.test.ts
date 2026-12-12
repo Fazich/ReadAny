@@ -42,6 +42,16 @@ describe("reader TTS queue", () => {
     expect(first.text).toBe(" One  two ");
   });
 
+  it("returns empty context for zero and negative limits", () => {
+    const context = { before: [first, next], after: [{ text: "Three", cfi: "" }] };
+    for (const limit of [0, -1]) {
+      expect(getTTSLyricContext([], context, context, context, limit)).toEqual({
+        previous: [],
+        future: [],
+      });
+    }
+  });
+
   it("keeps nearest context on each side and excludes previous and current segments", () => {
     const [a, b, c, d, e, f] = "abcdef".split("").map((text) => ({ text, cfi: "" }));
     expect(getTTSLyricContext(

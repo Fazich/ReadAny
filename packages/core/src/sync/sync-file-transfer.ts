@@ -1,8 +1,7 @@
 import { getSyncAdapter } from "./sync-adapter";
 import { DEFAULT_SYNC_CONFIG, type ISyncBackend } from "./sync-backend";
-import type { SyncFilesOptions } from "./sync-files";
 import { parallelLimit } from "./sync-transfer";
-import type { SyncProgress } from "./sync-types";
+import type { SyncFilesOptions, SyncProgress } from "./sync-types";
 
 /**
  * Chunk progress from concurrent transfers arrives far more often than the UI

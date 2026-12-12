@@ -1,6 +1,5 @@
 use super::{EpubMetadataPatchOptions, ReadAnyCliRunOptions};
 use std::env;
-use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -10,36 +9,24 @@ pub(super) fn prepare_action(
     action: &str,
     options: &ReadAnyCliRunOptions,
 ) -> Result<(Vec<String>, Option<PathBuf>), String> {
-    let temp_patch = if action == "epub_chapter_patch" {
-        let xhtml = normalized_xhtml(options.xhtml.as_deref())?;
-        Some(write_temp_file("epub-chapter", "xhtml", xhtml.as_bytes())?)
-    } else if action == "epub_metadata_patch" {
-        let metadata = normalized_metadata_patch(options.metadata.as_ref())?;
-        Some(write_temp_file(
-            "epub-metadata",
-            "json",
-            metadata.as_bytes(),
-        )?)
-    } else {
-        None
-    };
-    let args = if let Some(path) = temp_patch.as_deref() {
-        let result = match action {
-            "epub_chapter_patch" => epub_chapter_patch_args(options, Some(path)),
-            "epub_metadata_patch" => epub_metadata_patch_args(options, Some(path)),
-            _ => args_for_action(action, options),
-        };
-        match result {
-            Ok(args) => args,
-            Err(error) => {
-                let _ = fs::remove_file(path);
-                return Err(error);
-            }
+    match action {
+        "epub_chapter_patch" => {
+            let xhtml = normalized_xhtml(options.xhtml.as_deref())?;
+            let draft_id = normalized_entity_id(options.draft_id.as_deref(), "draft id")?;
+            let chapter_id = normalized_entity_id(options.chapter_id.as_deref(), "chapter id")?;
+            let path = write_temp_file("epub-chapter", "xhtml", xhtml.as_bytes())?;
+            let args = build_epub_chapter_patch_args(draft_id, chapter_id, Some(&path));
+            Ok((args, Some(path)))
         }
-    } else {
-        args_for_action(action, options)?
-    };
-    Ok((args, temp_patch))
+        "epub_metadata_patch" => {
+            let metadata = normalized_metadata_patch(options.metadata.as_ref())?;
+            let draft_id = normalized_entity_id(options.draft_id.as_deref(), "draft id")?;
+            let path = write_temp_file("epub-metadata", "json", metadata.as_bytes())?;
+            let args = build_epub_metadata_patch_args(draft_id, Some(&path));
+            Ok((args, Some(path)))
+        }
+        _ => Ok((args_for_action(action, options)?, None)),
+    }
 }
 
 pub(super) fn args_for_action(
@@ -211,10 +198,20 @@ fn epub_chapter_patch_args(
 ) -> Result<Vec<String>, String> {
     let draft_id = normalized_entity_id(options.draft_id.as_deref(), "draft id")?;
     let chapter_id = normalized_entity_id(options.chapter_id.as_deref(), "chapter id")?;
+    Ok(build_epub_chapter_patch_args(
+        draft_id, chapter_id, xhtml_path,
+    ))
+}
+
+fn build_epub_chapter_patch_args(
+    draft_id: String,
+    chapter_id: String,
+    xhtml_path: Option<&Path>,
+) -> Vec<String> {
     let xhtml_path = xhtml_path
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_else(|| "<controlled-temp-xhtml>".to_string());
-    Ok(vec![
+    vec![
         "epub".to_string(),
         "chapter".to_string(),
         "patch".to_string(),
@@ -225,7 +222,7 @@ fn epub_chapter_patch_args(
         "--profile".to_string(),
         "editor".to_string(),
         "--json".to_string(),
-    ])
+    ]
 }
 
 fn epub_metadata_patch_args(
@@ -233,10 +230,14 @@ fn epub_metadata_patch_args(
     patch_path: Option<&Path>,
 ) -> Result<Vec<String>, String> {
     let draft_id = normalized_entity_id(options.draft_id.as_deref(), "draft id")?;
+    Ok(build_epub_metadata_patch_args(draft_id, patch_path))
+}
+
+fn build_epub_metadata_patch_args(draft_id: String, patch_path: Option<&Path>) -> Vec<String> {
     let patch_path = patch_path
         .map(|path| path.to_string_lossy().to_string())
         .unwrap_or_else(|| "<controlled-temp-metadata>".to_string());
-    Ok(vec![
+    vec![
         "epub".to_string(),
         "metadata".to_string(),
         "patch".to_string(),
@@ -246,7 +247,7 @@ fn epub_metadata_patch_args(
         "--profile".to_string(),
         "editor".to_string(),
         "--json".to_string(),
-    ])
+    ]
 }
 
 fn epub_draft_read_args(

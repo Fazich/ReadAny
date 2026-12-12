@@ -33,7 +33,6 @@ import {
   READER_OVERRIDE_STYLE_ID,
   getJustifyCss,
   syncJustifyForDoc,
-  getThemeColors,
   PDF_THEME_FILTERS,
   getSelectionRange,
   getRangeTextWithoutRuby,
@@ -3136,7 +3135,7 @@ function applyRendererStyles(
   const renderer = view.renderer;
   if (!renderer?.setStyles) return;
 
-  const colors = getThemeColors(theme);
+  const colors = THEME_COLORS[theme];
   const bgColor = colors.bg;
 
   if (isFixedLayout) {

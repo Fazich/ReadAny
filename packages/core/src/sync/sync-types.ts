@@ -2,6 +2,16 @@
  * Cloud sync types — shared types for database sync via WebDAV/S3/LAN.
  */
 
+export interface SyncFilesOptions {
+  forceUploadAll?: boolean;
+  forceDownloadAll?: boolean;
+  downloadRemoteBooks?: boolean;
+  disableUploads?: boolean;
+  disableRemoteDeletes?: boolean;
+  /** Concurrent transfers per phase (1-6). Default 2; keep low for weak gateways. */
+  concurrency?: number;
+}
+
 /** Sync direction determined by comparing local vs remote DB state */
 export type SyncDirection = "upload" | "download" | "conflict" | "none";
 

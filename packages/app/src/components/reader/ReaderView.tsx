@@ -57,27 +57,32 @@ import { TOCPanel } from "./TOCPanel";
 import { TTSPage } from "./TTSPage";
 import { TranslationPopover } from "./TranslationPopover";
 import {
-  REFLOWABLE_CHARACTERS_PER_LOCATION,
-  MAX_TRACKED_LOCATION_DELTA,
-  MAX_TRACKED_PAGE_DELTA,
-  MAX_TRACKED_FRACTION_DELTA,
-  INITIAL_PROGRESS_RESTORE_GUARD_MS,
-  PROGRAMMATIC_NAV_GUARD_MS,
   FIXED_LAYOUT_ZOOM_MIN,
   FIXED_LAYOUT_ZOOM_MAX,
-  FIXED_LAYOUT_ZOOM_STEP,
-  INITIAL_LOCATION_CHAPTER_PREFIX,
-  BOOK_IMPORT_FILTERS,
   normalizeFixedLayoutZoom,
   measureReflowableBookCharacters,
-  getTTSSegmentIdentity,
+  getTTSSegmentKey,
   getAdjacentTTSSectionIndex,
   loadAndParseBook,
-  useAutoHideControls,
 } from "./reader-view-helpers";
+import { useAutoHideControls } from "./useAutoHideControls";
 
-export { clearBlobCache, evictBlobCache } from "./reader-view-helpers";
+export { evictBlobCache } from "./reader-view-helpers";
 
+const REFLOWABLE_CHARACTERS_PER_LOCATION = 1500;
+const MAX_TRACKED_LOCATION_DELTA = 20;
+const MAX_TRACKED_PAGE_DELTA = 20;
+const MAX_TRACKED_FRACTION_DELTA = 0.08;
+const INITIAL_PROGRESS_RESTORE_GUARD_MS = 1800;
+const PROGRAMMATIC_NAV_GUARD_MS = 1200;
+const FIXED_LAYOUT_ZOOM_STEP = 0.1;
+const INITIAL_LOCATION_CHAPTER_PREFIX = "chapter:";
+const BOOK_IMPORT_FILTERS = [
+  {
+    name: "Books",
+    extensions: ["epub", "pdf", "mobi", "azw", "azw3", "cbz", "fb2", "fbz", "txt", "umd"],
+  },
+];
 
 interface ReaderViewProps {
   bookId: string;
@@ -1550,7 +1555,7 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
     const seen = new Set<string>();
     const result: TTSSegment[] = [];
     for (const segment of segments) {
-      const key = getTTSSegmentIdentity(segment);
+      const key = getTTSSegmentKey(segment);
       if (!key || seen.has(key)) continue;
       seen.add(key);
       result.push(segment);
@@ -1563,12 +1568,12 @@ export function ReaderView({ bookId, tabId }: ReaderViewProps) {
       const blocked = new Set(
         existingGroups
           .flat()
-          .map((segment) => getTTSSegmentIdentity(segment))
+          .map((segment) => getTTSSegmentKey(segment))
           .filter(Boolean),
       );
       const result: TTSSegment[] = [];
       for (const segment of dedupeTTSSegments(incoming)) {
-        const key = getTTSSegmentIdentity(segment);
+        const key = getTTSSegmentKey(segment);
         if (!key || blocked.has(key)) continue;
         blocked.add(key);
         result.push(segment);

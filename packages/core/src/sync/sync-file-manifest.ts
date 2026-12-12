@@ -1,6 +1,5 @@
 import type { ISyncBackend, RemoteFile } from "./sync-backend";
 import { getExt, isPositiveFiniteNumber } from "./sync-file-transfer";
-import type { SyncFilesOptions } from "./sync-files";
 import {
   buildBookRemoteCover,
   buildBookRemoteFile,
@@ -13,6 +12,7 @@ import {
   REMOTE_COVERS,
   REMOTE_FILES,
   REMOTE_FILE_MANIFEST,
+  type SyncFilesOptions,
 } from "./sync-types";
 
 export type BookRow = {

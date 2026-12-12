@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, readlink, rm, symlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { getCliPaths, resolveExecutablePath } from "./paths.js";
+import { resolveExecutablePath, type CliPaths } from "./paths.js";
 import { parseAccessProfile } from "./profiles.js";
 import { installCli, uninstallCli, type InstallOptions } from "./install.js";
 import { getSkillStatus, installSkill, uninstallSkill, updateSkill } from "./skill.js";
@@ -356,7 +356,7 @@ async function uninstallClientSkillLinks(
 
 export async function setupAgent(
   command: ParsedCommand,
-  paths: ReturnType<typeof getCliPaths>,
+  paths: CliPaths,
   env: NodeJS.ProcessEnv,
 ): Promise<AgentSetupResult> {
   const setupCommand = createAgentSetupCommand(command);
@@ -396,7 +396,7 @@ export async function setupAgent(
 
 export async function uninstallAgent(
   command: ParsedCommand,
-  paths: ReturnType<typeof getCliPaths>,
+  paths: CliPaths,
   env: NodeJS.ProcessEnv,
 ): Promise<AgentUninstallResult> {
   const uninstallCommand = createAgentUninstallCommand(command);

@@ -84,6 +84,7 @@ export function getTTSLyricContext(
   trailing: VisibleTTSContext,
   limit: number,
 ) {
+  if (limit <= 0) return { previous: [], future: [] };
   const previous = filterDistinctTTSSegments(
     [...(leading.before || []), ...(center.before || [])],
     current,

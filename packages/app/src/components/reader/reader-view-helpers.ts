@@ -1,24 +1,9 @@
 import { DocumentLoader } from "@/lib/reader/document-loader";
 import type { BookDoc, BookFormat } from "@/lib/reader/document-loader";
 import { resolveDesktopDataPath } from "@/lib/storage/desktop-library-root";
-import { useCallback, useEffect, useRef, useState } from "react";
 
-export const REFLOWABLE_CHARACTERS_PER_LOCATION = 1500;
-export const MAX_TRACKED_LOCATION_DELTA = 20;
-export const MAX_TRACKED_PAGE_DELTA = 20;
-export const MAX_TRACKED_FRACTION_DELTA = 0.08;
-export const INITIAL_PROGRESS_RESTORE_GUARD_MS = 1800;
-export const PROGRAMMATIC_NAV_GUARD_MS = 1200;
 export const FIXED_LAYOUT_ZOOM_MIN = 0.5;
 export const FIXED_LAYOUT_ZOOM_MAX = 3;
-export const FIXED_LAYOUT_ZOOM_STEP = 0.1;
-export const INITIAL_LOCATION_CHAPTER_PREFIX = "chapter:";
-export const BOOK_IMPORT_FILTERS = [
-  {
-    name: "Books",
-    extensions: ["epub", "pdf", "mobi", "azw", "azw3", "cbz", "fb2", "fbz", "txt", "umd"],
-  },
-];
 
 export function normalizeFixedLayoutZoom(value: number): number {
   if (!Number.isFinite(value)) return 1;
@@ -86,11 +71,6 @@ export function evictBlobCache(filePath: string): void {
   fileBlobCache.delete(filePath);
 }
 
-/** Clear all entries from the blob cache */
-export function clearBlobCache(): void {
-  fileBlobCache.clear();
-}
-
 async function getCachedBlob(filePath: string): Promise<Blob> {
   const cached = fileBlobCache.get(filePath);
   if (cached) return cached;
@@ -105,7 +85,7 @@ async function getCachedBlob(filePath: string): Promise<Blob> {
   return blob;
 }
 
-export function getTTSSegmentIdentity(
+export function getTTSSegmentKey(
   segment: { text?: string | null; cfi?: string | null } | null | undefined,
 ) {
   return `${segment?.cfi || ""}::${String(segment?.text || "")
@@ -153,189 +133,3 @@ export async function loadAndParseBook(
   console.log("[loadAndParseBook] parsed, format:", format, "sections:", book.sections?.length);
   return { bookDoc: book, format };
 }
-
-// --- Auto-hide controls hook ---
-// Strategy:
-// - Toolbar/FooterBar each have an invisible hover trigger zone (onMouseEnter → show)
-// - Inside iframe: any single-click toggles visibility (no coordinate conversion needed)
-// - Tauri's window.screenX is unreliable, so we avoid screen-to-page coord mapping
-// - When clicking inside a selection, the click is not forwarded (handled in iframe-event-handlers)
-
-export function useAutoHideControls(
-  containerRef: React.RefObject<HTMLDivElement | null>,
-  bookKey: string,
-  onPrev?: () => void,
-  onNext?: () => void,
-  delay = 2000,
-  keepVisible = false,
-  isDoublePage = false,
-  isScrollMode = false,
-  isFixedLayout = false,
-) {
-  const [isVisible, setIsVisible] = useState(true);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isHoveringRef = useRef(false);
-
-  const clearTimer = useCallback(() => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-  }, []);
-
-  const hideAfterDelay = useCallback(() => {
-    if (keepVisible || isHoveringRef.current) return;
-    clearTimer();
-    timeoutRef.current = setTimeout(() => setIsVisible(false), delay);
-  }, [clearTimer, delay, keepVisible]);
-
-  const showAndScheduleHide = useCallback(() => {
-    setIsVisible(true);
-    hideAfterDelay();
-  }, [hideAfterDelay]);
-
-  // Listen for iframe events
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      void (async () => {
-        const data = event.data;
-        if (!containerRef.current) return;
-        if (data?.type !== "iframe-single-click" && data?.type !== "viewer-single-click") return;
-        if (data.bookKey !== bookKey) return;
-
-        const viewWidth = containerRef.current.getBoundingClientRect().width;
-
-        // Use xFraction from iframe (accounts for CSS columns scroll offset).
-        // For viewer-single-click (outside iframe), compute from clientX / viewWidth.
-        let fraction: number;
-        if (typeof data.xFraction === "number" && data.xFraction >= 0 && data.xFraction <= 1) {
-          fraction = data.xFraction;
-        } else {
-          fraction = Number(data.clientX ?? 0) / viewWidth;
-        }
-
-        // Double-page: left 33% = prev, right 33% = next, middle 34% = toggle
-        // Single-page: left/right 40% = nav, middle 20% = toggle
-        const leftNavEnd = isDoublePage ? 0.33 : 0.4;
-        const rightNavStart = isDoublePage ? 0.67 : 0.6;
-        const source = data.type === "iframe-single-click" ? "iframe" : "shell";
-
-        const toggleControls = () => {
-          console.log("[ReaderTap][reader:action]", {
-            bookKey,
-            source,
-            action: "toggle-controls",
-            fraction,
-            isDoublePage,
-            isScrollMode,
-            leftNavEnd,
-            rightNavStart,
-          });
-          setIsVisible((prev) => {
-            if (prev) {
-              clearTimer();
-              return false;
-            }
-            showAndScheduleHide();
-            return true;
-          });
-        };
-
-        console.log("[ReaderTap][reader:message]", {
-          bookKey,
-          source,
-          rawType: data.type,
-          clientX: data.clientX,
-          xFraction: data.xFraction,
-          computedFraction: fraction,
-          viewWidth,
-          isDoublePage,
-          isScrollMode,
-          isFixedLayout,
-          leftNavEnd,
-          rightNavStart,
-        });
-
-        if (isScrollMode) {
-          toggleControls();
-          return;
-        }
-
-        if (fraction > leftNavEnd && fraction < rightNavStart) {
-          // Middle zone: toggle toolbar
-          toggleControls();
-          return;
-        }
-
-        clearTimer();
-        setIsVisible(false);
-
-        if (fraction <= leftNavEnd) {
-          console.log("[ReaderTap][reader:action]", {
-            bookKey,
-            source,
-            action: "prev",
-            fraction,
-            isDoublePage,
-            leftNavEnd,
-            rightNavStart,
-          });
-          onPrev?.();
-        } else {
-          console.log("[ReaderTap][reader:action]", {
-            bookKey,
-            source,
-            action: "next",
-            fraction,
-            isDoublePage,
-            leftNavEnd,
-            rightNavStart,
-          });
-          onNext?.();
-        }
-      })();
-    };
-
-    window.addEventListener("message", handleMessage);
-    return () => window.removeEventListener("message", handleMessage);
-  }, [
-    bookKey,
-    clearTimer,
-    containerRef,
-    onNext,
-    onPrev,
-    showAndScheduleHide,
-    isDoublePage,
-    isScrollMode,
-    isFixedLayout,
-  ]);
-
-  // Mouse enter/leave handlers for toolbar area
-  const handleMouseEnter = useCallback(() => {
-    isHoveringRef.current = true;
-    clearTimer();
-    setIsVisible(true);
-  }, [clearTimer]);
-
-  const handleMouseLeave = useCallback(() => {
-    isHoveringRef.current = false;
-    hideAfterDelay();
-  }, [hideAfterDelay]);
-
-  useEffect(() => {
-    hideAfterDelay();
-    return () => clearTimer();
-  }, [hideAfterDelay, clearTimer]);
-
-  useEffect(() => {
-    if (keepVisible) {
-      setIsVisible(true);
-    } else {
-      hideAfterDelay();
-    }
-  }, [keepVisible, hideAfterDelay]);
-
-  return { isVisible, handleMouseEnter, handleMouseLeave };
-}
-
-// --- Main component ---

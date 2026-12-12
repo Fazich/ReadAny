@@ -77,10 +77,6 @@ export function syncJustifyForDoc(doc: Document, enabled: boolean) {
   preserveAlignedBrContainers(doc);
 }
 
-export function getThemeColors(theme: AppTheme) {
-  return THEME_COLORS[theme];
-}
-
 /** Per-theme CSS filter applied to PDF pages (fixed layout) in dark/sepia mode. */
 export const PDF_THEME_FILTERS: Partial<Record<AppTheme, string>> = {
   dark: "invert(0.89)",
