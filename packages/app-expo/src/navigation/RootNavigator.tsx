@@ -19,6 +19,8 @@ import SyncSettingsScreen from "@/screens/settings/SyncSettingsScreen";
 import TTSSettingsScreen from "@/screens/settings/TTSSettingsScreen";
 import TranslationSettingsScreen from "@/screens/settings/TranslationSettingsScreen";
 import VectorModelSettingsScreen from "@/screens/settings/VectorModelSettingsScreen";
+import WordWiseSettingsScreen from "@/screens/settings/WordWiseSettingsScreen";
+import WordWiseVocabularyScreen from "@/screens/settings/WordWiseVocabularyScreen";
 import { useSettingsStore } from "@/stores";
 /**
  * RootNavigator — top-level stack matching Tauri mobile App.tsx routes exactly.
@@ -41,6 +43,8 @@ export type RootStackParamList = {
   AISettings: undefined;
   TTSSettings: undefined;
   TranslationSettings: undefined;
+  WordWiseSettings: undefined;
+  WordWiseVocabulary: { initialTab?: "custom" | "known" } | undefined;
   SyncSettings: undefined;
   About: undefined;
   Feedback: undefined;
@@ -100,6 +104,7 @@ export function RootNavigator() {
               component={SkillsScreen}
               options={{ animation: "slide_from_right" }}
             />
+            <Stack.Screen name="WordWiseVocabulary" component={WordWiseVocabularyScreen} />
             <Stack.Group screenLayout={settingsScreenLayout}>
               <Stack.Screen
                 name="VectorModelSettings"
@@ -110,6 +115,7 @@ export function RootNavigator() {
               <Stack.Screen name="AISettings" component={AISettingsScreen} />
               <Stack.Screen name="TTSSettings" component={TTSSettingsScreen} />
               <Stack.Screen name="TranslationSettings" component={TranslationSettingsScreen} />
+              <Stack.Screen name="WordWiseSettings" component={WordWiseSettingsScreen} />
               <Stack.Screen name="SyncSettings" component={SyncSettingsScreen} />
               <Stack.Screen name="About" component={AboutScreen} />
               <Stack.Screen name="Feedback" component={FeedbackScreen} />

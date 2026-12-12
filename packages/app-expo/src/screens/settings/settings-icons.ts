@@ -1,4 +1,5 @@
 import {
+  BookOpenIcon,
   CloudIcon,
   CpuIcon,
   DatabaseIcon,
@@ -11,6 +12,7 @@ import {
 } from "@/components/ui/Icon";
 
 export const SETTINGS_ICONS = {
+  BookOpen: BookOpenIcon,
   Palette: PaletteIcon,
   Type: TypeIcon,
   Cloud: CloudIcon,

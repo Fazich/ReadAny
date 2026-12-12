@@ -1,7 +1,6 @@
 /**
  * ReaderSettingsPanel — bottom-sheet modal for reading display settings.
  */
-import { WordWiseCustomWordsRow, WordWiseSettingsRow } from "@/components/reader/WordWiseSheet";
 import { XIcon } from "@/components/ui/Icon";
 import { useResponsiveLayout } from "@/hooks/use-responsive-layout";
 import { THEME_MAP, THEME_PREFERENCES, type ThemeColors, useTheme } from "@/styles/ThemeContext";
@@ -504,8 +503,6 @@ export function ReaderSettingsPanel({
               onModeChange={onRubyModeChange}
             />
           )}
-          <WordWiseCustomWordsRow />
-          <WordWiseSettingsRow />
         </ScrollView>
       </View>
     </Modal>

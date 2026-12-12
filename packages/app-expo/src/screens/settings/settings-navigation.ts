@@ -18,6 +18,12 @@ export const SETTINGS_ENTRIES = [
     group: "settings.skills",
   },
   {
+    route: "WordWiseSettings",
+    label: "reader.wordwise.title",
+    icon: "BookOpen",
+    group: "settings.skills",
+  },
+  {
     route: "VectorModelSettings",
     label: "settings.vm_title",
     icon: "Cpu",

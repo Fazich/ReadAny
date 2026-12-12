@@ -15,6 +15,9 @@ interface WordWiseStore {
   setBookWordWise: (bookId: string, enabled: boolean) => void;
   setHintLevel: (level: WordWiseLevel) => void;
   setAIRefineEnabled: (enabled: boolean) => void;
+  markWordsKnown: (lemmas: string[]) => void;
+  removeKnownWords: (lemmas: string[]) => void;
+  removeCustomWords: (lemmas: string[]) => void;
   markWordKnown: (lemma: string) => void;
   removeKnownWord: (lemma: string) => void;
   clearKnownWords: () => void;
@@ -23,17 +26,24 @@ interface WordWiseStore {
   clearCustomWords: () => void;
 }
 
-function withoutCustomWord(customWords: WordWiseStore["customWords"], lemma: string) {
-  if (!Object.prototype.hasOwnProperty.call(customWords, lemma)) return customWords;
-  const remaining = { ...customWords };
-  delete remaining[lemma];
+function normalizedKeys(lemmas: string[]) {
+  return new Set(lemmas.map(normalizeWordKey).filter(Boolean));
+}
+
+function withoutCustomWords(customWords: WordWiseStore["customWords"], keys: Set<string>) {
+  let remaining = customWords;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(customWords, key)) continue;
+    if (remaining === customWords) remaining = { ...customWords };
+    delete remaining[key];
+  }
   return remaining;
 }
 
 export const useWordWiseStore = create<WordWiseStore>()(
   withPersist<WordWiseStore>(
     "wordwise-store",
-    (set) => ({
+    (set, get) => ({
       bookWordWiseEnabled: {},
       hintLevel: 3,
       aiRefineEnabled: false,
@@ -45,20 +55,28 @@ export const useWordWiseStore = create<WordWiseStore>()(
         })),
       setHintLevel: (hintLevel) => set({ hintLevel }),
       setAIRefineEnabled: (aiRefineEnabled) => set({ aiRefineEnabled }),
-      markWordKnown: (word) => {
-        const lemma = normalizeWordKey(word);
-        if (!lemma) return;
-        set((state) => ({
-          knownWords: state.knownWords.includes(lemma)
-            ? state.knownWords
-            : [...state.knownWords, lemma],
-          customWords: withoutCustomWord(state.customWords, lemma),
-        }));
+      markWordKnown: (word) => get().markWordsKnown([word]),
+      markWordsKnown: (lemmas) => {
+        const keys = normalizedKeys(lemmas);
+        if (!keys.size) return;
+        const { knownWords, customWords } = get();
+        const known = new Set(knownWords);
+        const additions = Array.from(keys).filter((key) => !known.has(key));
+        const remaining = withoutCustomWords(customWords, keys);
+        if (!additions.length && remaining === customWords) return;
+        set({
+          knownWords: additions.length ? [...knownWords, ...additions] : knownWords,
+          customWords: remaining,
+        });
       },
-      removeKnownWord: (lemma) =>
-        set((state) => ({
-          knownWords: state.knownWords.filter((word) => word !== normalizeWordKey(lemma)),
-        })),
+      removeKnownWord: (word) => get().removeKnownWords([word]),
+      removeKnownWords: (lemmas) => {
+        const keys = normalizedKeys(lemmas);
+        if (!keys.size) return;
+        const { knownWords } = get();
+        const remaining = knownWords.filter((word) => !keys.has(word));
+        if (remaining.length !== knownWords.length) set({ knownWords: remaining });
+      },
       clearKnownWords: () => set({ knownWords: [] }),
       addCustomWord: (entry) => {
         const lemma = normalizeWordKey(entry.lemma);
@@ -74,10 +92,12 @@ export const useWordWiseStore = create<WordWiseStore>()(
             : state.knownWords,
         }));
       },
-      removeCustomWord: (lemma) =>
-        set((state) => ({
-          customWords: withoutCustomWord(state.customWords, normalizeWordKey(lemma)),
-        })),
+      removeCustomWord: (word) => get().removeCustomWords([word]),
+      removeCustomWords: (lemmas) => {
+        const { customWords } = get();
+        const remaining = withoutCustomWords(customWords, normalizedKeys(lemmas));
+        if (remaining !== customWords) set({ customWords: remaining });
+      },
       clearCustomWords: () => set({ customWords: {} }),
     }),
     undefined,

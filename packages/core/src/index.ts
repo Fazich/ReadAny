@@ -77,3 +77,5 @@ export { readEpubChapterFromBookFile, readEpubChapterFromDraft } from "./epub/ch
 export type { EpubChapterReadResult } from "./epub/chapter";
 export { searchKnowledge } from "./knowledge/search";
 export type { KnowledgeSearchHit, KnowledgeSearchResult, KnowledgeSearchSource } from "./knowledge/search";
+
+export * from "./wordwise/vocabulary";

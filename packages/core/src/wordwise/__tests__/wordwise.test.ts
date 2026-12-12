@@ -10,7 +10,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as CFI from "../../../../foliate-js/epubcfi.js";
 import "../../../../foliate-js/paginator.js";
 import { View } from "../../../../foliate-js/view.js";
+import { useWordWiseVocabulary } from "../../hooks/use-wordwise-vocabulary";
 import type { IPlatformService } from "../../services/platform";
+import { useWordWiseStore } from "../../stores/wordwise-store";
 import type { AIConfig } from "../../types";
 import * as wordWiseAI from "../ai";
 import { parseWordWiseAIJSON, refineWordWiseChapter } from "../ai";
@@ -45,6 +47,12 @@ import {
 } from "../dom";
 import { type WordWiseChapter, type WordWiseOptions, WordWiseReader } from "../reader";
 import { useWordWiseAI } from "../use-wordwise-ai";
+import {
+  filterAndSortCustomWords,
+  filterAndSortKnownWords,
+  getVocabularySelection,
+  hasExpandableDetail,
+} from "../vocabulary";
 
 const dictionary: WordWiseDictionary = {
   v: 1,
@@ -1783,5 +1791,149 @@ it("aborts superseded refinement quietly and warns for unexpected failures", asy
     expect(apply).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("notifies once per vocabulary batch and persists normalized changes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "wordwise-batch-"));
+  try {
+    vi.resetModules();
+    const { setPlatformService } = await import("../../services/platform");
+    const { flushAllWrites } = await import("../../stores/persist");
+    setPlatformService(diskPlatform(root));
+    const { useWordWiseStore } = await import("../../stores/wordwise-store");
+    const state = useWordWiseStore.getState;
+    await vi.waitFor(() => expect(state()).toMatchObject({ _hasHydrated: true }));
+    for (const lemma of ["café", "book", "tea", "tree"])
+      state().addCustomWord({ lemma, gloss: "词" });
+    const notify = vi.fn();
+    const unsubscribe = useWordWiseStore.subscribe(notify);
+    const { markWordsKnown, removeKnownWords, removeCustomWords } = state();
+    markWordsKnown([" CAFE\u0301 ", "café", "BOOK", "last"]);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(state().knownWords).toEqual(["café", "book", "last"]);
+    expect(Object.keys(state().customWords)).toEqual(["tea", "tree"]);
+    for (const action of [markWordsKnown, removeKnownWords, removeCustomWords]) {
+      action([]);
+      action([" ", ""]);
+    }
+    markWordsKnown(["book"]);
+    removeKnownWords(["tea"]);
+    removeCustomWords(["constructor", "book"]);
+    expect(notify).toHaveBeenCalledTimes(1);
+    removeCustomWords([" TEA ", "Tree", "tea"]);
+    expect(notify).toHaveBeenCalledTimes(2);
+    removeKnownWords(["CAFE\u0301", "BOOK"]);
+    expect(notify).toHaveBeenCalledTimes(3);
+    unsubscribe();
+    await flushAllWrites();
+    const saved = JSON.parse(
+      await readFile(join(root, "readany-store", "wordwise-store.json"), "utf8"),
+    );
+    expect(saved.knownWords).toEqual(["last"]);
+    expect(saved.customWords).toEqual({});
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+it("searches every vocabulary field and sorts without changing insertion order", () => {
+  const a = { lemma: "apple", gloss: "fruit", detail: " orchard ", phonetic: "æpl", addedAt: 1 };
+  const b = { lemma: "book", gloss: "书", addedAt: 2 };
+  const c = { lemma: "café", gloss: "咖啡", addedAt: 2 };
+  const entries = { café: c, apple: a, book: b };
+  for (const query of ["APP", " Fruit ", "ORCH", "ÆP"])
+    expect(filterAndSortCustomWords(entries, query, "recent")).toEqual([a]);
+  expect(filterAndSortCustomWords(entries, "", "alpha")).toEqual([a, b, c]);
+  expect(filterAndSortCustomWords(entries, "", "recent")).toEqual([b, c, a]);
+  const known = ["book", "apple", "café"];
+  expect(filterAndSortKnownWords(known, "", "recent")).toEqual(["café", "apple", "book"]);
+  expect(filterAndSortKnownWords(known, "", "alpha")).toEqual(["apple", "book", "café"]);
+  expect(filterAndSortKnownWords(known, "CAFE\u0301", "alpha")).toEqual(["café"]);
+  expect(known).toEqual(["book", "apple", "café"]);
+  expect(hasExpandableDetail(a)).toBe(true);
+  for (const detail of [undefined, " ", " fruit "])
+    expect(hasExpandableDetail({ ...a, detail })).toBe(false);
+});
+
+it("selects beyond the rendered chunk and excludes hidden words after searching", () => {
+  const words = Array.from({ length: 205 }, (_, i) => String(i));
+  const selected = new Set(words);
+  expect(getVocabularySelection(words, selected).effectiveSelected).toHaveLength(205);
+  expect(getVocabularySelection(["204"], selected)).toEqual({
+    effectiveSelected: ["204"],
+    allSelected: true,
+  });
+  expect(getVocabularySelection([], selected).allSelected).toBe(false);
+});
+
+it("applies hook batch actions only to filtered matches and resets selection", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const store = useWordWiseStore.getState();
+  const prevCustomWords = store.customWords;
+  const prevKnownWords = store.knownWords;
+  const seededCustomWords = Object.fromEntries(
+    Array.from({ length: 205 }, (_, i) => {
+      const lemma = `word-${String(i).padStart(3, "0")}`;
+      return [lemma, { lemma, gloss: `释义 ${i}`, addedAt: i + 1 }];
+    }),
+  );
+  useWordWiseStore.setState({ customWords: seededCustomWords, knownWords: [] });
+
+  const root = createRoot(document.createElement("div"));
+  let hook: ReturnType<typeof useWordWiseVocabulary> | undefined;
+  function Harness() {
+    hook = useWordWiseVocabulary("custom");
+    return null;
+  }
+
+  try {
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => required(hook).toggleBatch());
+    await act(async () => required(hook).toggleAll());
+    expect(required(hook).filtered).toHaveLength(205);
+    expect(required(hook).selectedCount).toBe(205);
+    expect(required(hook).allSelected).toBe(true);
+
+    await act(async () => required(hook).setQuery("204"));
+    expect(required(hook).filtered).toEqual(["word-204"]);
+    expect(required(hook).selectedCount).toBe(1);
+    expect(required(hook).allSelected).toBe(true);
+
+    await act(async () => required(hook).markSelected());
+    expect(useWordWiseStore.getState().knownWords).toContain("word-204");
+    expect(Object.keys(useWordWiseStore.getState().customWords)).toHaveLength(204);
+    expect(useWordWiseStore.getState().customWords["word-204"]).toBeUndefined();
+    expect(required(hook).selectedCount).toBe(0);
+    expect(required(hook).selecting).toBe(true);
+
+    await act(async () => required(hook).setQuery(""));
+    await act(async () => required(hook).toggleAll());
+    await act(async () => required(hook).setQuery("203"));
+    expect(required(hook).filtered).toEqual(["word-203"]);
+    expect(required(hook).selectedCount).toBe(1);
+
+    await act(async () => required(hook).removeSelected());
+    expect(Object.keys(useWordWiseStore.getState().customWords)).toHaveLength(203);
+    expect(useWordWiseStore.getState().customWords["word-203"]).toBeUndefined();
+    expect(useWordWiseStore.getState().customWords["word-000"]).toBeDefined();
+    expect(required(hook).selectedCount).toBe(0);
+
+    await act(async () => {
+      useWordWiseStore.getState().markWordKnown("keep-known");
+    });
+    await act(async () => required(hook).switchTab("known"));
+    await act(async () => required(hook).toggleBatch());
+    await act(async () => required(hook).toggleAll());
+    await act(async () => required(hook).setQuery("204"));
+    expect(required(hook).filtered).toEqual(["word-204"]);
+    expect(required(hook).selectedCount).toBe(1);
+
+    await act(async () => required(hook).removeSelected());
+    expect(useWordWiseStore.getState().knownWords).toEqual(["keep-known"]);
+    expect(required(hook).selectedCount).toBe(0);
+  } finally {
+    await act(async () => root.unmount());
+    useWordWiseStore.setState({ customWords: prevCustomWords, knownWords: prevKnownWords });
   }
 });

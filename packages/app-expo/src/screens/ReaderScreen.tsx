@@ -2304,6 +2304,10 @@ export function ReaderScreen({ route, navigation }: Props) {
 
       {/* ─── Chapter Translation Sheet ─── */}
       <WordWiseSheet
+        onManageVocabulary={() => {
+          setShowWordWise(false);
+          navigation.navigate("WordWiseVocabulary");
+        }}
         visible={showWordWise}
         bookId={bookId}
         isFixedLayout={wordWiseLayout?.fixed ?? (book?.format === "pdf" || book?.format === "cbz")}

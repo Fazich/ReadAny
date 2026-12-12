@@ -9,15 +9,16 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AISettings } from "./AISettings";
 import { AboutSettings } from "./AboutSettings";
+import { ExternalAISettings } from "./ExternalAISettings";
 import { FeedbackSettings } from "./FeedbackSettings";
 import { FontSettings } from "./FontSettings";
 import { GeneralSettings } from "./GeneralSettings";
-import { ExternalAISettings } from "./ExternalAISettings";
 import { ReadSettingsPanel } from "./ReadSettings";
 import { SyncSettings } from "./SyncSettings";
 import { TTSSettings } from "./TTSSettings";
 import { TranslationSettings } from "./TranslationSettings";
 import { VectorModelSettings } from "./VectorModelSettings";
+import { WordWiseSettings } from "./WordWiseSettings";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -27,6 +28,7 @@ interface SettingsDialogProps {
 const TAB_IDS: SettingsTab[] = [
   "general",
   "reading",
+  "wordwise",
   "fonts",
   "ai",
   "vectorModel",
@@ -40,6 +42,7 @@ const TAB_IDS: SettingsTab[] = [
 const TAB_KEYS: Record<SettingsTab, string> = {
   general: "settings.general",
   reading: "settings.reading",
+  wordwise: "settings.wordwise",
   fonts: "settings.fonts",
   ai: "settings.ai",
   vectorModel: "settings.vectorModel",
@@ -79,7 +82,12 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="flex min-h-[80vh] max-h-[80vh] w-[800px] max-w-[800px] flex-col overflow-hidden p-0">
+      <DialogContent
+        className={cn(
+          "flex min-h-[80vh] max-h-[80vh] w-[800px] max-w-[800px] flex-col overflow-hidden p-0",
+          settingsTab === "wordwise" && "min-h-[min(440px,96vh)] h-[80vh] max-h-[96vh]",
+        )}
+      >
         {/* Header */}
         <div className="flex-shrink-0 border-b border-border px-4 py-3.5">
           <DialogTitle className="text-base font-semibold">{t("settings.title")}</DialogTitle>
@@ -92,6 +100,7 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
             <nav className="space-y-0.5">
               {TAB_IDS.map((id) => (
                 <button
+                  type="button"
                   key={id}
                   className={cn(
                     "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors",
@@ -114,9 +123,15 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
           </div>
 
           {/* Content */}
-          <div className="min-w-0 flex-1 overflow-y-auto">
+          <div
+            className={cn(
+              "min-w-0 flex-1",
+              settingsTab === "wordwise" ? "overflow-hidden" : "overflow-y-auto",
+            )}
+          >
             {settingsTab === "general" && <GeneralSettings />}
             {settingsTab === "reading" && <ReadSettingsPanel />}
+            {settingsTab === "wordwise" && <WordWiseSettings />}
             {settingsTab === "fonts" && <FontSettings />}
             {settingsTab === "ai" && <AISettings />}
             {settingsTab === "vectorModel" && <VectorModelSettings />}

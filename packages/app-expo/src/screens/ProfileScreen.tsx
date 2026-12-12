@@ -74,6 +74,7 @@ type ProfileMenuRoute = Extract<
   | "AISettings"
   | "TTSSettings"
   | "TranslationSettings"
+  | "WordWiseSettings"
   | "Skills"
   | "VectorModelSettings"
   | "Feedback"
@@ -450,6 +451,7 @@ export function ProfileScreen() {
           settingItem("AISettings"),
           settingItem("TTSSettings"),
           settingItem("TranslationSettings"),
+          settingItem("WordWiseSettings"),
           { icon: PuzzleIcon, label: t("skills.title", "技能"), route: "Skills" as const },
           settingItem("VectorModelSettings"),
         ],
