@@ -20,3 +20,12 @@ export async function parallelLimit<T>(tasks: (() => Promise<T>)[], limit: numbe
   await Promise.all(executing);
   return results;
 }
+
+export function isForeignKeyConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("FOREIGN KEY constraint failed") || message.includes("(code: 787)");
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

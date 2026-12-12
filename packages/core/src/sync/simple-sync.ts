@@ -20,6 +20,7 @@ import { getPlatformService } from "../services/platform";
 import { canonicalBookCoverPath, canonicalBookFilePath } from "./local-book-paths";
 import type { ISyncBackend } from "./sync-backend";
 import type { SyncFilesOptions } from "./sync-files";
+import { isForeignKeyConstraintError, sleep } from "./sync-transfer";
 import type { SyncProgress } from "./sync-types";
 
 interface SyncTableConfig {
@@ -90,15 +91,6 @@ const DB_LOCK_RETRY_DELAY_MS = 500;
 function isDatabaseLockedError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return message.includes("database is locked") || message.includes("(code: 5)");
-}
-
-function isForeignKeyConstraintError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes("FOREIGN KEY constraint failed") || message.includes("(code: 787)");
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function yieldToEventLoop(): Promise<void> {
