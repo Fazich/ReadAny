@@ -326,25 +326,47 @@ pub struct VectorDBState {
     pub db: Mutex<Option<VectorDB>>,
 }
 
+fn lock_vector_db(
+    state: &VectorDBState,
+) -> Result<std::sync::MutexGuard<'_, Option<VectorDB>>, String> {
+    state
+        .db
+        .lock()
+        .map_err(|e| format!("Vector database lock poisoned: {e}"))
+}
+
+fn with_vector_db<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&VectorDB) -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.state::<VectorDBState>();
+    let guard = lock_vector_db(&state)?;
+    let db = guard
+        .as_ref()
+        .ok_or_else(|| "Vector database not initialized".to_string())?;
+    f(db)
+}
+
 pub fn init_vector_db(app: &AppHandle, dimension: usize) -> Result<()> {
     let state = app.state::<VectorDBState>();
 
     {
-        let db_guard = state.db.lock().unwrap();
+        let db_guard = lock_vector_db(&state).map_err(anyhow::Error::msg)?;
         if db_guard.is_some() {
             println!("[VectorDB] Already initialized");
             return Ok(());
         }
     }
 
-    let app_dir = storage::resolve_data_root(app).expect("failed to resolve data root");
+    let app_dir = storage::resolve_data_root(app)
+        .map_err(|e| anyhow::anyhow!("failed to resolve data root: {e}"))?;
     std::fs::create_dir_all(&app_dir)?;
     let db_path = app_dir.join("vectors.db");
 
     let vector_db = VectorDB::new(&db_path, dimension)?;
 
     {
-        let mut db_guard = state.db.lock().unwrap();
+        let mut db_guard = lock_vector_db(&state).map_err(anyhow::Error::msg)?;
         *db_guard = Some(vector_db);
     }
 
@@ -354,28 +376,14 @@ pub fn init_vector_db(app: &AppHandle, dimension: usize) -> Result<()> {
 
 #[tauri::command]
 pub fn vector_insert(app: AppHandle, records: Vec<VectorRecord>) -> Result<(), String> {
-    let state = app.state::<VectorDBState>();
-    let db_guard = state.db.lock().unwrap();
-
-    if let Some(db) = db_guard.as_ref() {
-        db.insert(&records).map_err(|e| e.to_string())?;
-        Ok(())
-    } else {
-        Err("Vector database not initialized".to_string())
-    }
+    with_vector_db(&app, |db| db.insert(&records).map_err(|e| e.to_string()))
 }
 
 #[tauri::command]
 pub fn vector_delete_by_book(app: AppHandle, book_id: String) -> Result<(), String> {
-    let state = app.state::<VectorDBState>();
-    let db_guard = state.db.lock().unwrap();
-
-    if let Some(db) = db_guard.as_ref() {
-        db.delete_by_book_id(&book_id).map_err(|e| e.to_string())?;
-        Ok(())
-    } else {
-        Err("Vector database not initialized".to_string())
-    }
+    with_vector_db(&app, |db| {
+        db.delete_by_book_id(&book_id).map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
@@ -385,58 +393,40 @@ pub fn vector_search(
     book_id: String,
     top_k: usize,
 ) -> Result<Vec<VectorSearchResult>, String> {
-    let state = app.state::<VectorDBState>();
-    let db_guard = state.db.lock().unwrap();
-
-    if let Some(db) = db_guard.as_ref() {
+    with_vector_db(&app, |db| {
         db.search(&query, &book_id, top_k).map_err(|e| e.to_string())
-    } else {
-        Err("Vector database not initialized".to_string())
-    }
+    })
 }
 
 #[tauri::command]
 pub fn vector_get_stats(app: AppHandle) -> Result<(usize, usize), String> {
-    let state = app.state::<VectorDBState>();
-    let db_guard = state.db.lock().unwrap();
-
-    if let Some(db) = db_guard.as_ref() {
-        db.get_stats().map_err(|e| e.to_string())
-    } else {
-        Err("Vector database not initialized".to_string())
-    }
+    with_vector_db(&app, |db| db.get_stats().map_err(|e| e.to_string()))
 }
 
 #[tauri::command]
 pub fn vector_rebuild(app: AppHandle) -> Result<usize, String> {
-    let state = app.state::<VectorDBState>();
-    let db_guard = state.db.lock().unwrap();
-
-    if let Some(db) = db_guard.as_ref() {
+    with_vector_db(&app, |db| {
         let app_dir = storage::resolve_data_root(&app)?;
         let main_db_path = app_dir.join("readany.db");
-        db.rebuild_from_main_db(&main_db_path).map_err(|e| e.to_string())
-    } else {
-        Err("Vector database not initialized".to_string())
-    }
+        db.rebuild_from_main_db(&main_db_path)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
 pub fn vector_reinit(app: AppHandle, dimension: usize) -> Result<(), String> {
     let state = app.state::<VectorDBState>();
-    let mut db_guard = state.db.lock().unwrap();
-
-    if let Some(db) = db_guard.as_mut() {
-        db.reinit(dimension).map_err(|e| e.to_string())
-    } else {
-        Err("Vector database not initialized".to_string())
-    }
+    let mut guard = lock_vector_db(&state)?;
+    let db = guard
+        .as_mut()
+        .ok_or_else(|| "Vector database not initialized".to_string())?;
+    db.reinit(dimension).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn vector_shutdown(app: AppHandle) -> Result<(), String> {
     let state = app.state::<VectorDBState>();
-    let mut db_guard = state.db.lock().unwrap();
-    *db_guard = None;
+    let mut guard = lock_vector_db(&state)?;
+    *guard = None;
     Ok(())
 }

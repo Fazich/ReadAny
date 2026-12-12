@@ -280,8 +280,8 @@ export function useStreamingChat(options?: StreamingChatOptions) {
           partsOrder: userParts.map((p) => ({
             type: p.type as "text" | "quote",
             id: p.id,
-            ...(p.type === "text" ? { text: (p as TextPart).text } : {}),
-            ...(p.type === "quote" ? { text: (p as any).text, source: (p as any).source } : {}),
+            ...(p.type === "text" ? { text: p.text } : {}),
+            ...(p.type === "quote" ? { text: p.text, source: p.source } : {}),
           })),
           createdAt: Math.max(
             Date.now(),

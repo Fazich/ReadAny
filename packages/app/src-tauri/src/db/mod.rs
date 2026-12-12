@@ -154,7 +154,8 @@ mod tests {
 
 /// Initialize the SQLite database synchronously (called in setup before frontend loads)
 pub fn init_database_sync(app: &AppHandle) -> Result<()> {
-    let app_dir = storage::resolve_data_root(app).expect("failed to resolve data root");
+    let app_dir = storage::resolve_data_root(app)
+        .map_err(|e| anyhow::anyhow!("failed to resolve data root: {e}"))?;
     std::fs::create_dir_all(&app_dir)?;
 
     let db_path = app_dir.join("readany.db");

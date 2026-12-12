@@ -323,6 +323,23 @@ export async function insertTombstone(
   }
 }
 
+async function execIdempotentSql(database: IDatabase, sql: string): Promise<void> {
+  try {
+    await database.execute(sql);
+  } catch {
+    // Older schemas may already have the column or lack the target table.
+  }
+}
+
+async function execIdempotentSqlBatch(
+  database: IDatabase,
+  statements: readonly string[],
+): Promise<void> {
+  for (const sql of statements) {
+    await execIdempotentSql(database, sql);
+  }
+}
+
 /** Initialize the database, creating tables if needed */
 export async function initDatabase(): Promise<void> {
   if (dbInitialized) return;
@@ -510,56 +527,21 @@ export async function initDatabase(): Promise<void> {
         "CREATE INDEX IF NOT EXISTS idx_reading_sessions_book ON reading_sessions(book_id)",
       );
       // Migrations: add columns that may be missing from older schema versions
-      try {
-        await database.execute("ALTER TABLE books ADD COLUMN format TEXT NOT NULL DEFAULT 'epub'");
-      } catch {
-        // Column already exists, ignore
-      }
-      try {
-        await database.execute("ALTER TABLE books ADD COLUMN tags TEXT DEFAULT '[]'");
-      } catch {
-        // Column already exists, ignore
-      }
-      try {
-        await database.execute("ALTER TABLE books ADD COLUMN group_id TEXT");
-      } catch {
-        // Column already exists, ignore
-      }
+      await execIdempotentSqlBatch(database, [
+        "ALTER TABLE books ADD COLUMN format TEXT NOT NULL DEFAULT 'epub'",
+        "ALTER TABLE books ADD COLUMN tags TEXT DEFAULT '[]'",
+        "ALTER TABLE books ADD COLUMN group_id TEXT",
+      ]);
       await database.execute("CREATE INDEX IF NOT EXISTS idx_books_group ON books(group_id)");
-      try {
-        await database.execute("ALTER TABLE messages ADD COLUMN reasoning TEXT");
-      } catch {
-        // Column already exists, ignore
-      }
-      try {
-        await database.execute("ALTER TABLE messages ADD COLUMN parts_order TEXT");
-      } catch {
-        // Column already exists, ignore
-      }
-      // --- Sync migrations ---
-      // Migration 4: Add updated_at and file_hash to books
-      try {
-        await database.execute(
-          "ALTER TABLE books ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
-        );
-      } catch {
-        // Column already exists
-      }
-      try {
-        await database.execute("ALTER TABLE books ADD COLUMN deleted_at INTEGER");
-      } catch {
-        // Column already exists
-      }
-      try {
-        await database.execute("ALTER TABLE books ADD COLUMN file_hash TEXT");
-      } catch {
-        // Column already exists
-      }
-      try {
-        await database.execute("UPDATE books SET updated_at = added_at WHERE updated_at = 0");
-      } catch {
-        // Already updated
-      }
+      await execIdempotentSqlBatch(database, [
+        "ALTER TABLE messages ADD COLUMN reasoning TEXT",
+        "ALTER TABLE messages ADD COLUMN parts_order TEXT",
+        // Migration 4: Add updated_at and file_hash to books
+        "ALTER TABLE books ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE books ADD COLUMN deleted_at INTEGER",
+        "ALTER TABLE books ADD COLUMN file_hash TEXT",
+        "UPDATE books SET updated_at = added_at WHERE updated_at = 0",
+      ]);
 
       // Migration 5: Tombstones table
       await database.execute(`
@@ -576,11 +558,7 @@ export async function initDatabase(): Promise<void> {
       );
       // Migration 5b: attribute tombstones to their book so per-book sync can
       // propagate annotation deletions inside the book's own sync file.
-      try {
-        await database.execute("ALTER TABLE sync_tombstones ADD COLUMN book_id TEXT");
-      } catch {
-        // Column already exists
-      }
+      await execIdempotentSql(database, "ALTER TABLE sync_tombstones ADD COLUMN book_id TEXT");
 
       // Migration 6: Sync metadata table
       await database.execute(`
@@ -605,62 +583,27 @@ export async function initDatabase(): Promise<void> {
         "skills",
       ];
       for (const table of syncTables) {
-        try {
-          await database.execute(`ALTER TABLE ${table} ADD COLUMN sync_version INTEGER DEFAULT 0`);
-        } catch {
-          // Column already exists
-        }
-        try {
-          await database.execute(`ALTER TABLE ${table} ADD COLUMN last_modified_by TEXT`);
-        } catch {
-          // Column already exists
-        }
+        await execIdempotentSqlBatch(database, [
+          `ALTER TABLE ${table} ADD COLUMN sync_version INTEGER DEFAULT 0`,
+          `ALTER TABLE ${table} ADD COLUMN last_modified_by TEXT`,
+        ]);
       }
 
-      // Migration 8: Add updated_at to tables that need it for incremental sync
-      const tablesNeedingUpdatedAt = ["bookmarks"];
-      for (const table of tablesNeedingUpdatedAt) {
-        try {
-          await database.execute(
-            `ALTER TABLE ${table} ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`,
-          );
-        } catch {
-          // Column already exists
-        }
-      }
-      // Initialize updated_at from created_at
-      try {
-        await database.execute("UPDATE bookmarks SET updated_at = created_at WHERE updated_at = 0");
-      } catch {
-        // Already updated or column doesn't exist
-      }
+      await execIdempotentSqlBatch(database, [
+        // Migration 8: Initialize bookmark timestamps for incremental sync
+        "ALTER TABLE bookmarks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+        "UPDATE bookmarks SET updated_at = created_at WHERE updated_at = 0",
+        // Migration 9: Add sync_status to books for on-demand download
+        "ALTER TABLE books ADD COLUMN sync_status TEXT NOT NULL DEFAULT 'local'",
+        "ALTER TABLE books ADD COLUMN rating REAL",
+        "ALTER TABLE books ADD COLUMN reviews TEXT",
+      ]);
 
-      // Migration 9: Add sync_status to books for on-demand download
-      try {
-        await database.execute(
-          "ALTER TABLE books ADD COLUMN sync_status TEXT NOT NULL DEFAULT 'local'",
-        );
-      } catch {
-        // Column already exists
-      }
-
-      try {
-        await database.execute("ALTER TABLE books ADD COLUMN rating REAL");
-      } catch {
-        // Column already exists
-      }
-      try {
-        await database.execute("ALTER TABLE books ADD COLUMN reviews TEXT");
-      } catch {
-        // Column already exists
-      }
-
-      // Migration 10: Add updated_at and id to tags/book_tags for sync; add updated_at to reading_sessions
-      try {
-        await database.execute("ALTER TABLE tags ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
-      } catch {
-        // Column already exists
-      }
+      // Migration 10: Add sync columns and backfill only newly added fields
+      await execIdempotentSql(
+        database,
+        "ALTER TABLE tags ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+      );
       try {
         await database.execute("ALTER TABLE book_tags ADD COLUMN id TEXT");
         // Backfill id for existing rows (book_id || '-' || tag_id as stable key)
@@ -670,13 +613,10 @@ export async function initDatabase(): Promise<void> {
       } catch {
         // Column already exists
       }
-      try {
-        await database.execute(
-          "ALTER TABLE book_tags ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
-        );
-      } catch {
-        // Column already exists
-      }
+      await execIdempotentSql(
+        database,
+        "ALTER TABLE book_tags ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+      );
       try {
         await database.execute(
           "ALTER TABLE reading_sessions ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
@@ -687,20 +627,10 @@ export async function initDatabase(): Promise<void> {
       } catch {
         // Column already exists or table doesn't exist yet
       }
-      try {
-        await database.execute(
-          "ALTER TABLE reading_sessions ADD COLUMN characters_read INTEGER DEFAULT 0",
-        );
-      } catch {
-        // Column already exists or table doesn't exist yet
-      }
-      try {
-        await database.execute(
-          "CREATE INDEX IF NOT EXISTS idx_books_deleted_at ON books(deleted_at)",
-        );
-      } catch {
-        // Older installs may fail to add the column on the first pass; don't block startup.
-      }
+      await execIdempotentSqlBatch(database, [
+        "ALTER TABLE reading_sessions ADD COLUMN characters_read INTEGER DEFAULT 0",
+        "CREATE INDEX IF NOT EXISTS idx_books_deleted_at ON books(deleted_at)",
+      ]);
 
       // Migration: Create feedback table
       await database.execute(`

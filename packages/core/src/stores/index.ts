@@ -12,6 +12,9 @@ export type { Tab, TabType, SidebarTab, SettingsTab, AppState } from "./app-stor
 export { useChatReaderStore } from "./chat-reader-store";
 export type { ChatReaderContext, ChatReaderState } from "./chat-reader-store";
 
+export { useMissingBookPromptStore } from "./missing-book-prompt-store";
+export type { MissingBookPromptOptions, MissingBookPromptState } from "./missing-book-prompt-store";
+
 export { useNotebookStore } from "./notebook-store";
 export type { PendingNote, NotebookState } from "./notebook-store";
 

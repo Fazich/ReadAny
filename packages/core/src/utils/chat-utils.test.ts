@@ -57,6 +57,49 @@ describe("extractEditableMessage", () => {
 });
 
 describe("convertToMessageV2", () => {
+  it("falls through empty parts to ordered parts or legacy content", () => {
+    const base = {
+      threadId: "thread",
+      role: "assistant" as const,
+      content: "legacy",
+      parts: [],
+      createdAt: 123,
+    };
+    const [ordered, legacy] = convertToMessageV2([
+      { ...base, id: "a", partsOrder: [{ id: "part", type: "text", text: "ordered" }] },
+      { ...base, id: "b" },
+    ]);
+    expect(ordered.parts).toEqual([expect.objectContaining({ id: "part", text: "ordered" })]);
+    expect(legacy.parts).toEqual([expect.objectContaining({ id: "text-b", text: "legacy" })]);
+  });
+
+  it("preserves missing citation fields without adding defaults", () => {
+    const [message] = convertToMessageV2([
+      {
+        id: "a",
+        threadId: "thread",
+        role: "assistant",
+        content: "legacy",
+        partsOrder: [{ id: "cite", type: "citation" }],
+        createdAt: 123,
+      },
+    ]);
+    expect(message.parts).toStrictEqual([
+      {
+        id: "cite",
+        type: "citation",
+        bookId: undefined,
+        chapterTitle: undefined,
+        chapterIndex: undefined,
+        cfi: undefined,
+        text: undefined,
+        citationIndex: undefined,
+        status: "completed",
+        createdAt: 123,
+      },
+    ]);
+  });
+
   it("preserves failed tool calls when reconstructing ordered parts", () => {
     const [message] = convertToMessageV2([
       {

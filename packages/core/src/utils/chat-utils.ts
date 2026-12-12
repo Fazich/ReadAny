@@ -2,7 +2,8 @@
  * Chat utility functions shared between ChatPage and ChatPanel
  */
 import type { AttachedQuote } from "../types";
-import type { MessageV2 } from "../types/message";
+import type { Message, PartsOrderEntry, ReasoningStep, ToolCall } from "../types/chat";
+import type { CitationPart, MessageV2, Part } from "../types/message";
 
 /** 编辑时只取正文和完整引用，不把展示截断或引用标记写回正文。 */
 export function extractEditableMessage(message: {
@@ -45,8 +46,8 @@ function parseToolResult(result: unknown): Record<string, unknown> | null {
 }
 
 function findCitationIndexFromToolCalls(
-  entry: any,
-  toolCalls: any[] | undefined,
+  entry: PartsOrderEntry,
+  toolCalls: ToolCall[] | undefined,
 ): number | undefined {
   if (!toolCalls) return undefined;
   for (const tc of toolCalls) {
@@ -65,6 +66,10 @@ function findCitationIndexFromToolCalls(
   return undefined;
 }
 
+type LegacyMessageInput =
+  | (Message & { parts?: Part[] })
+  | (MessageV2 & Partial<Message> & { partsOrder?: never });
+
 /**
  * Convert legacy message format to MessageV2 format with parts.
  * Handles three cases:
@@ -72,7 +77,7 @@ function findCitationIndexFromToolCalls(
  * 2. Format with partsOrder for reconstructing parts sequence
  * 3. Legacy format without partsOrder (fallback)
  */
-export function convertToMessageV2(messages: any[]): MessageV2[] {
+export function convertToMessageV2(messages: LegacyMessageInput[]): MessageV2[] {
   return messages.map((m) => {
     // If message already has properly typed parts (new format), use them directly
     if (m.parts && Array.isArray(m.parts) && m.parts.length > 0 && m.parts[0]?.type) {
@@ -87,9 +92,9 @@ export function convertToMessageV2(messages: any[]): MessageV2[] {
 
     // If partsOrder is available, use it to reconstruct parts in the correct order
     if (m.partsOrder && Array.isArray(m.partsOrder) && m.partsOrder.length > 0) {
-      const parts: any[] = [];
-      const reasoningMap = new Map<string, any>();
-      const toolCallMap = new Map<string, any>();
+      const parts: Part[] = [];
+      const reasoningMap = new Map<string, ReasoningStep>();
+      const toolCallMap = new Map<string, ToolCall>();
 
       if (m.reasoning) {
         for (const r of m.reasoning) {
@@ -154,6 +159,7 @@ export function convertToMessageV2(messages: any[]): MessageV2[] {
             break;
           }
           case "citation":
+            // Legacy rows can omit citation fields required by V2. Preserve undefined values.
             parts.push({
               id: entry.id,
               type: "citation",
@@ -166,7 +172,7 @@ export function convertToMessageV2(messages: any[]): MessageV2[] {
                 entry.citationIndex ?? findCitationIndexFromToolCalls(entry, m.toolCalls),
               status: "completed",
               createdAt: m.createdAt,
-            });
+            } as CitationPart);
             break;
           case "mindmap":
             parts.push({
@@ -191,11 +197,11 @@ export function convertToMessageV2(messages: any[]): MessageV2[] {
     }
 
     // Fallback: legacy format without partsOrder
-    const parts: any[] = [];
+    const parts: Part[] = [];
 
     // Add reasoning parts
     if (m.reasoning && m.reasoning.length > 0) {
-      m.reasoning.forEach((r: any) => {
+      m.reasoning.forEach((r) => {
         parts.push({
           id: r.id || `reasoning-${Date.now()}`,
           type: "reasoning",
@@ -209,7 +215,7 @@ export function convertToMessageV2(messages: any[]): MessageV2[] {
 
     // Add tool call parts
     if (m.toolCalls && m.toolCalls.length > 0) {
-      m.toolCalls.forEach((tc: any) => {
+      m.toolCalls.forEach((tc) => {
         parts.push({
           id: tc.id,
           type: "tool_call",
