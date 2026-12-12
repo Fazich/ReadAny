@@ -6,7 +6,7 @@ import { create } from "zustand";
  * - Built-in local models via Transformers.js (downloaded & cached automatically)
  */
 import type { VectorModelConfig } from "../types";
-import { withPersist } from "./persist";
+import { withPersist as coreWithPersist } from "./persist";
 
 /** Status of a built-in model download */
 export type BuiltinModelStatus = "idle" | "downloading" | "ready" | "error";
@@ -69,71 +69,81 @@ function sanitizeBuiltinStates(
   return result;
 }
 
-export const useVectorModelStore = create<VectorModelState>()(
-  withPersist("vector-model", (set, get, _api) => ({
-    vectorModels: [],
-    selectedVectorModelId: null,
-    vectorModelEnabled: true,
-    autoVectorizeOnImport: false,
-    vectorModelMode: "builtin",
-    selectedBuiltinModelId: "all-MiniLM-L6-v2",
-    builtinModelStates: {},
+export function createVectorModelStore(options: {
+  withPersist?: typeof coreWithPersist;
+  defaults?: Partial<Pick<VectorModelState, "vectorModelMode" | "selectedBuiltinModelId">>;
+} = {}) {
+  const { withPersist = coreWithPersist, defaults = {} } = options;
+  const { vectorModelMode = "builtin", selectedBuiltinModelId = "all-MiniLM-L6-v2" } = defaults;
 
-    setVectorModelEnabled: (vectorModelEnabled) => set({ vectorModelEnabled }),
-    setAutoVectorizeOnImport: (autoVectorizeOnImport) => set({ autoVectorizeOnImport }),
-    setVectorModelMode: (vectorModelMode) => set({ vectorModelMode }),
+  return create<VectorModelState>()(
+    withPersist("vector-model", (set, get, _api) => ({
+      vectorModels: [],
+      selectedVectorModelId: null,
+      vectorModelEnabled: true,
+      autoVectorizeOnImport: false,
+      vectorModelMode,
+      selectedBuiltinModelId,
+      builtinModelStates: {},
 
-    // --- Remote models ---
-    addVectorModel: (model) => {
-      const { vectorModels } = get();
-      set({ vectorModels: [...vectorModels, model] });
-    },
+      setVectorModelEnabled: (vectorModelEnabled) => set({ vectorModelEnabled }),
+      setAutoVectorizeOnImport: (autoVectorizeOnImport) => set({ autoVectorizeOnImport }),
+      setVectorModelMode: (vectorModelMode) => set({ vectorModelMode }),
 
-    updateVectorModel: (id, updates) => {
-      const { vectorModels } = get();
-      set({
-        vectorModels: vectorModels.map((m) => (m.id === id ? { ...m, ...updates } : m)),
-      });
-    },
+      // --- Remote models ---
+      addVectorModel: (model) => {
+        const { vectorModels } = get();
+        set({ vectorModels: [...vectorModels, model] });
+      },
 
-    deleteVectorModel: (id) => {
-      const { vectorModels, selectedVectorModelId } = get();
-      const newModels = vectorModels.filter((m) => m.id !== id);
-      const newSelected = selectedVectorModelId === id ? null : selectedVectorModelId;
-      set({ vectorModels: newModels, selectedVectorModelId: newSelected });
-    },
+      updateVectorModel: (id, updates) => {
+        const { vectorModels } = get();
+        set({
+          vectorModels: vectorModels.map((m) => (m.id === id ? { ...m, ...updates } : m)),
+        });
+      },
 
-    setSelectedVectorModelId: (selectedVectorModelId) => set({ selectedVectorModelId }),
+      deleteVectorModel: (id) => {
+        const { vectorModels, selectedVectorModelId } = get();
+        const newModels = vectorModels.filter((m) => m.id !== id);
+        const newSelected = selectedVectorModelId === id ? null : selectedVectorModelId;
+        set({ vectorModels: newModels, selectedVectorModelId: newSelected });
+      },
 
-    getSelectedVectorModel: () => {
-      const { vectorModels, selectedVectorModelId } = get();
-      return vectorModels.find((m) => m.id === selectedVectorModelId) || null;
-    },
+      setSelectedVectorModelId: (selectedVectorModelId) => set({ selectedVectorModelId }),
 
-    // --- Builtin models ---
-    setSelectedBuiltinModelId: (selectedBuiltinModelId) => set({ selectedBuiltinModelId }),
+      getSelectedVectorModel: () => {
+        const { vectorModels, selectedVectorModelId } = get();
+        return vectorModels.find((m) => m.id === selectedVectorModelId) || null;
+      },
 
-    updateBuiltinModelState: (id, state) =>
-      set((s) => ({
-        builtinModelStates: {
-          ...s.builtinModelStates,
-          [id]: { ...s.builtinModelStates[id], ...state } as BuiltinModelState,
-        },
-      })),
+      // --- Builtin models ---
+      setSelectedBuiltinModelId: (selectedBuiltinModelId) => set({ selectedBuiltinModelId }),
 
-    // --- Computed ---
-    hasVectorCapability: () => {
-      const { vectorModelEnabled, vectorModelMode } = get();
-      if (!vectorModelEnabled) return false;
-      if (vectorModelMode === "builtin") {
-        const { selectedBuiltinModelId } = get();
-        return !!selectedBuiltinModelId;
-      }
-      const selected = get().getSelectedVectorModel();
-      return selected != null;
-    },
-  })),
-);
+      updateBuiltinModelState: (id, state) =>
+        set((s) => ({
+          builtinModelStates: {
+            ...s.builtinModelStates,
+            [id]: { ...s.builtinModelStates[id], ...state } as BuiltinModelState,
+          },
+        })),
+
+      // --- Computed ---
+      hasVectorCapability: () => {
+        const { vectorModelEnabled, vectorModelMode } = get();
+        if (!vectorModelEnabled) return false;
+        if (vectorModelMode === "builtin") {
+          const { selectedBuiltinModelId } = get();
+          return !!selectedBuiltinModelId;
+        }
+        const selected = get().getSelectedVectorModel();
+        return selected != null;
+      },
+    })),
+  );
+}
+
+export const useVectorModelStore = createVectorModelStore();
 
 // After rehydration, sanitize builtin model states (reset interrupted downloads)
 setTimeout(() => {

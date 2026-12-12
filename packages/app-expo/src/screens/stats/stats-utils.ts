@@ -3,11 +3,12 @@
  * No React, no side-effects — only deterministic functions.
  */
 import {
-  fromLocalDateKey,
-  type StatsChartBlock,
+  formatDateLabel,
   type StatsInsight,
   type StatsReport,
 } from "@readany/core/stats";
+
+export { formatClock, formatDateLabel, getPeakChartDatum, localizeSemanticLabel } from "@readany/core/stats";
 
 /* ─── Time formatters ─── */
 
@@ -29,12 +30,7 @@ export function formatTimeLocalized(minutes: number, isZh: boolean): string {
 }
 
 export function formatCompactMinutes(minutes: number, isZh: boolean): string {
-  if (minutes <= 0) return isZh ? "0分" : "0m";
-  if (minutes < 60) return isZh ? `${Math.round(minutes)}分` : `${Math.round(minutes)}m`;
-  const h = Math.floor(minutes / 60);
-  const m = Math.round(minutes % 60);
-  if (isZh) return m > 0 ? `${h}时${m}分` : `${h}时`;
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return formatTimeLocalized(minutes, isZh);
 }
 
 export function formatCharacterCount(value: number, isZh: boolean): string {
@@ -63,28 +59,9 @@ export function formatCharactersPerMinute(value: number, isZh: boolean): string 
   return isZh ? `${rounded.toLocaleString()} 字/分` : `${rounded.toLocaleString()} chars/min`;
 }
 
-export function formatClock(timestamp: number | undefined, isZh: boolean): string {
-  if (!timestamp) return "—";
-  return new Intl.DateTimeFormat(isZh ? "zh-CN" : "en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: !isZh,
-  }).format(new Date(timestamp));
-}
-
 export function formatDate(dateStr: string): string {
   const [, m, d] = dateStr.split("-");
   return `${Number.parseInt(m)}/${Number.parseInt(d)}`;
-}
-
-export function formatDateLabel(dateKey: string | undefined, isZh: boolean): string {
-  if (!dateKey) return "—";
-  const date = fromLocalDateKey(dateKey);
-  return new Intl.DateTimeFormat(isZh ? "zh-CN" : "en-US", {
-    year: "numeric",
-    month: isZh ? "long" : "short",
-    day: "numeric",
-  }).format(date);
 }
 
 /* ─── Date helpers ─── */
@@ -103,27 +80,6 @@ export function getWeekEnd(weekStart: Date): Date {
   d.setDate(d.getDate() + 6);
   d.setHours(23, 59, 59, 999);
   return d;
-}
-
-/* ─── Chart peak finder ─── */
-
-export function getPeakChartDatum(chart: StatsChartBlock): StatsChartBlock["data"][number] | null {
-  if (chart.data.length === 0) return null;
-  const strongest = [...chart.data].sort((a, b) => b.value - a.value)[0];
-  return strongest && strongest.value > 0 ? strongest : null;
-}
-
-/* ─── Semantic label localizer ─── */
-
-export function localizeSemanticLabel(
-  key: string,
-  fallback: string,
-  timeOfDayLabels: Record<string, string>,
-  uncategorized: string,
-): string {
-  if (key === "__uncategorized__") return uncategorized;
-  if (key in timeOfDayLabels) return timeOfDayLabels[key];
-  return fallback;
 }
 
 /* ─── Hero narrative builder ─── */

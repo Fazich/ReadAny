@@ -1,3 +1,4 @@
+export { formatClock, formatDateLabel, getPeakChartDatum, localizeSemanticLabel } from "./format-utils";
 export {
   ReadingStatsService,
   readingStatsService,

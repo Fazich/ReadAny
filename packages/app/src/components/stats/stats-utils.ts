@@ -5,15 +5,18 @@ import i18n from "@readany/core/i18n";
  */
 import {
   type StatsCalendarCell,
-  type StatsChartBlock,
   type StatsDimension,
   type StatsInsight,
   type StatsReport,
+  formatDateLabel,
   fromLocalDateKey,
+  localizeSemanticLabel as localizeLabel,
 } from "@readany/core/stats";
 import { cn } from "@readany/core/utils";
 import type { ReactNode } from "react";
 import type { StatsCopy } from "./stats-copy";
+
+export { formatClock, formatDateLabel, getPeakChartDatum } from "@readany/core/stats";
 
 /* ─── Shared types ─── */
 
@@ -54,13 +57,7 @@ export function formatCompactMinutes(minutes: number, _isZh = false): string {
 }
 
 export function formatChartMinutes(minutes: number, _isZh?: boolean): string {
-  const totalMinutes = Math.max(0, Math.round(minutes));
-  if (totalMinutes <= 0) return i18n.t("stats.format.zeroMinutesCompact");
-  if (totalMinutes < 60) return i18n.t("stats.format.nMinutesCompact", { n: totalMinutes });
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  if (mins > 0) return i18n.t("stats.format.nHoursMinutesCompact", { n: hours, h: hours, m: mins });
-  return i18n.t("stats.format.nHoursCompact", { n: hours });
+  return formatCompactMinutes(minutes, _isZh);
 }
 
 export function formatCharacterCount(value: number, _isZh?: boolean): string {
@@ -92,25 +89,6 @@ export function formatCharacterCount(value: number, _isZh?: boolean): string {
 export function formatCharactersPerMinute(value: number, _isZh?: boolean): string {
   const rounded = Math.max(0, Math.round(value));
   return i18n.t("stats.format.charsPerMinute", { n: rounded.toLocaleString() });
-}
-
-export function formatClock(timestamp: number | undefined, isZh: boolean): string {
-  if (!timestamp) return "—";
-  return new Intl.DateTimeFormat(isZh ? "zh-CN" : "en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: !isZh,
-  }).format(new Date(timestamp));
-}
-
-export function formatDateLabel(dateKey: string | undefined, isZh: boolean): string {
-  if (!dateKey) return "—";
-  const date = fromLocalDateKey(dateKey);
-  return new Intl.DateTimeFormat(isZh ? "zh-CN" : "en-US", {
-    year: "numeric",
-    month: isZh ? "long" : "short",
-    day: "numeric",
-  }).format(date);
 }
 
 /* ─── Period formatting ─── */
@@ -200,24 +178,8 @@ export function intensityClass(
   return cn(palette[level], !inCurrentMonth && "opacity-55");
 }
 
-/* ─── Chart peak finder ─── */
-
-export function getPeakChartDatum(chart: StatsChartBlock): StatsChartBlock["data"][number] | null {
-  if (chart.data.length === 0) return null;
-  const strongest = [...chart.data].sort((a, b) => b.value - a.value)[0];
-  return strongest && strongest.value > 0 ? strongest : null;
-}
-
-/* ─── Semantic label localizer ─── */
-
 export function localizeSemanticLabel(key: string, fallback: string, copy: StatsCopy): string {
-  if (key === "__uncategorized__") {
-    return copy.uncategorized;
-  }
-  if (key in copy.timeOfDayLabels) {
-    return copy.timeOfDayLabels[key as keyof typeof copy.timeOfDayLabels];
-  }
-  return fallback;
+  return localizeLabel(key, fallback, copy.timeOfDayLabels, copy.uncategorized);
 }
 
 /* ─── Hero narrative ─── */
