@@ -58,6 +58,7 @@ import {
 import type { DeviceSyncPayload } from "./simple-sync";
 import type { ISyncBackend, RemoteFile } from "./sync-backend";
 import type { SyncFilesOptions } from "./sync-files";
+import { isForeignKeyConstraintError, sleep } from "./sync-transfer";
 import type { SyncProgress } from "./sync-types";
 
 export interface PerBookSyncOptions {
@@ -224,15 +225,6 @@ interface LocalBookState {
   deletedMaps: Partial<Record<AnnotationTable, DeletedMap>>;
   markerB: number;
   markerA: number;
-}
-
-function isForeignKeyConstraintError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes("FOREIGN KEY constraint failed") || message.includes("(code: 787)");
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function dayKeyOf(timestamp: number): string {

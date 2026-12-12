@@ -170,28 +170,24 @@ pub fn initialize(db_path: &Path) -> Result<()> {
     );
 
     // Migration 7: Add sync_version and last_modified_by to all synced tables
-    let _ = conn.execute_batch("ALTER TABLE books ADD COLUMN sync_version INTEGER DEFAULT 0");
-    let _ = conn.execute_batch("ALTER TABLE books ADD COLUMN last_modified_by TEXT");
-    let _ =
-        conn.execute_batch("ALTER TABLE highlights ADD COLUMN sync_version INTEGER DEFAULT 0");
-    let _ = conn.execute_batch("ALTER TABLE highlights ADD COLUMN last_modified_by TEXT");
-    let _ = conn.execute_batch("ALTER TABLE notes ADD COLUMN sync_version INTEGER DEFAULT 0");
-    let _ = conn.execute_batch("ALTER TABLE notes ADD COLUMN last_modified_by TEXT");
-    let _ =
-        conn.execute_batch("ALTER TABLE bookmarks ADD COLUMN sync_version INTEGER DEFAULT 0");
-    let _ = conn.execute_batch("ALTER TABLE bookmarks ADD COLUMN last_modified_by TEXT");
-    let _ = conn.execute_batch("ALTER TABLE threads ADD COLUMN sync_version INTEGER DEFAULT 0");
-    let _ = conn.execute_batch("ALTER TABLE threads ADD COLUMN last_modified_by TEXT");
-    let _ =
-        conn.execute_batch("ALTER TABLE messages ADD COLUMN sync_version INTEGER DEFAULT 0");
-    let _ = conn.execute_batch("ALTER TABLE messages ADD COLUMN last_modified_by TEXT");
-    let _ = conn.execute_batch(
-        "ALTER TABLE reading_sessions ADD COLUMN sync_version INTEGER DEFAULT 0",
-    );
-    let _ =
-        conn.execute_batch("ALTER TABLE reading_sessions ADD COLUMN last_modified_by TEXT");
-    let _ = conn.execute_batch("ALTER TABLE skills ADD COLUMN sync_version INTEGER DEFAULT 0");
-    let _ = conn.execute_batch("ALTER TABLE skills ADD COLUMN last_modified_by TEXT");
+    const SYNCED_TABLES: &[&str] = &[
+        "books",
+        "highlights",
+        "notes",
+        "bookmarks",
+        "threads",
+        "messages",
+        "reading_sessions",
+        "skills",
+    ];
+    for table in SYNCED_TABLES {
+        let _ = conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN sync_version INTEGER DEFAULT 0"
+        ));
+        let _ = conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN last_modified_by TEXT"
+        ));
+    }
 
     Ok(())
 }

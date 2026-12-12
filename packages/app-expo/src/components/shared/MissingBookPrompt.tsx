@@ -13,7 +13,7 @@ import { Animated, BackHandler, Pressable, StyleSheet, Text, TouchableOpacity, V
 export function MissingBookPrompt() {
   const colors = useColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const { visible, title, description, confirmLabel, cancelLabel, resolvePrompt } =
+  const { open: visible, title, description, confirmLabel, cancelLabel, resolvePrompt } =
     useMissingBookPromptStore();
 
   const opacity = useRef(new Animated.Value(0)).current;

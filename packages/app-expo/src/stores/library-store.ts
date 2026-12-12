@@ -13,7 +13,14 @@ import {
 import * as db from "@readany/core/db/database";
 import { runWithDbRetry } from "@readany/core/db/write-retry";
 import { getPlatformService } from "@readany/core/services";
-import type { Book, BookGroup, LibraryFilter, SortField, SortOrder } from "@readany/core/types";
+import {
+  INITIAL_SHARED_LIBRARY_STATE,
+  type RemoveBookOptions,
+  type SharedLibraryActions,
+  type SharedLibraryState,
+  createSharedLibraryActions,
+} from "@readany/core/stores/library-store-shared";
+import type { Book } from "@readany/core/types";
 import { generateId } from "@readany/core/utils";
 import { clearWordWiseAICache } from "@readany/core/wordwise/cache";
 import { create } from "zustand";
@@ -46,40 +53,11 @@ try {
   console.error("[text-encoding] Polyfill BROKEN: gb18030 not supported!", e);
 }
 
-export type LibraryViewMode = "grid" | "list";
-export interface RemoveBookOptions {
-  preserveData?: boolean;
-}
+export type { LibraryViewMode, RemoveBookOptions } from "@readany/core/stores/library-store-shared";
 
-function keepActiveGroupId(activeGroupId: string, groups: BookGroup[]): string {
-  if (!activeGroupId) return "";
-  return groups.some((group) => group.id === activeGroupId) ? activeGroupId : "";
-}
-
-export interface LibraryState {
-  books: Book[];
-  groups: BookGroup[];
-  filter: LibraryFilter;
-  viewMode: LibraryViewMode;
-  isGroupView: boolean;
-  isImporting: boolean;
-  isLoaded: boolean;
-  allTags: string[];
-  activeTag: string;
-  activeGroupId: string;
-
-  loadBooks: (deletedTags?: string[]) => Promise<void>;
-  loadGroups: () => Promise<void>;
-  setBooks: (books: Book[]) => void;
-  setGroupView: (enabled: boolean) => void;
-  setActiveGroupId: (groupId: string) => void;
+export interface LibraryState extends SharedLibraryState, SharedLibraryActions {
   addBook: (book: Book) => Promise<void>;
   removeBook: (bookId: string, options?: RemoveBookOptions) => Promise<void>;
-  updateBook: (bookId: string, updates: Partial<Book>) => Promise<void>;
-  setFilter: (filter: Partial<LibraryFilter>) => void;
-  setViewMode: (mode: LibraryViewMode) => void;
-  setSortField: (field: SortField) => void;
-  setSortOrder: (order: SortOrder) => void;
   importBooks: (files: Array<{ uri: string; name?: string }>) => Promise<ImportBooksResult>;
   inspectDeletedBookCandidate: (
     bookId: string,
@@ -94,18 +72,6 @@ export interface LibraryState {
     bookId: string,
     file: { uri: string; name?: string },
   ) => Promise<Book | null>;
-  setActiveTag: (tag: string) => void;
-  addTag: (tag: string) => void;
-  removeTag: (tag: string) => void;
-  renameTag: (oldName: string, newName: string) => void;
-  addGroup: (name: string) => Promise<BookGroup | null>;
-  renameGroup: (groupId: string, name: string) => void;
-  removeGroup: (groupId: string) => Promise<void>;
-  moveBookToGroup: (bookId: string, groupId?: string) => void;
-  moveBooksToGroup: (bookIds: string[], groupId?: string) => void;
-  removeBookFromGroup: (bookId: string) => void;
-  addTagToBook: (bookId: string, tag: string) => void;
-  removeTagFromBook: (bookId: string, tag: string) => void;
 }
 
 async function resolveAppPath(relativePath: string): Promise<string> {
@@ -666,113 +632,8 @@ async function inspectDeletedMobileBookCandidate(
 }
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
-  books: [],
-  groups: [],
-  filter: {
-    search: "",
-    tags: [],
-    sortField: "lastOpenedAt",
-    sortOrder: "desc",
-  },
-  viewMode: "grid",
-  isGroupView: true,
-  isImporting: false,
-  isLoaded: false,
-  allTags: [],
-  activeTag: "",
-  activeGroupId: "",
-
-  loadBooks: async (deletedTags?: string[]) => {
-    const computeTags = (books: Book[]) => {
-      const tagSet = new Set<string>();
-      for (const b of books) for (const t of b.tags) tagSet.add(t);
-      return [...tagSet].sort();
-    };
-
-    try {
-      const cached = await loadFromFS<Book[]>("library-books");
-      const cachedGroups = await loadFromFS<BookGroup[]>("library-groups");
-      if (cached && cached.length > 0) {
-        const groups = cachedGroups ?? get().groups;
-        set((state) => ({
-          books: cached,
-          groups,
-          isLoaded: true,
-          allTags: computeTags(cached),
-          activeGroupId: keepActiveGroupId(state.activeGroupId, groups),
-        }));
-      }
-    } catch (err) {
-      console.warn("[Library] Failed to load cached books:", err);
-    }
-
-    try {
-      await db.initDatabase();
-      const [books, groups] = await Promise.all([db.getBooks(), db.getGroups()]);
-      const dbTags = computeTags(books);
-
-      // Load saved tags from FS (may include empty tags not assigned to any book)
-      let savedTags: string[] = [];
-      try {
-        const loaded = await loadFromFS<string[]>("library-tags");
-        if (loaded) savedTags = loaded;
-      } catch (err) {
-        console.warn("[Library] Failed to load saved tags:", err);
-      }
-
-      // Remove deleted tags from savedTags
-      const deletedSet = new Set(deletedTags || []);
-      savedTags = savedTags.filter((t) => !deletedSet.has(t));
-
-      // Merge: dbTags (from books) + empty tags from FS (not in dbTags and not deleted)
-      const dbTagSet = new Set(dbTags);
-      const emptyTags = savedTags.filter((t) => !dbTagSet.has(t) && !deletedSet.has(t));
-      const allTags = [...dbTags, ...emptyTags].sort();
-
-      set((state) => ({
-        books,
-        groups,
-        isLoaded: true,
-        allTags,
-        activeGroupId: keepActiveGroupId(state.activeGroupId, groups),
-      }));
-      debouncedSave("library-books", books);
-      debouncedSave("library-groups", groups);
-      debouncedSave("library-tags", allTags);
-    } catch (err) {
-      console.error("Failed to load books from database:", err);
-      set({ isLoaded: true });
-    }
-  },
-
-  loadGroups: async () => {
-    try {
-      await db.initDatabase();
-      const groups = await db.getGroups();
-      set((state) => ({
-        groups,
-        activeGroupId: keepActiveGroupId(state.activeGroupId, groups),
-      }));
-      debouncedSave("library-groups", groups);
-    } catch (err) {
-      console.error("Failed to load groups from database:", err);
-    }
-  },
-
-  setBooks: (books) => set({ books }),
-
-  setGroupView: (enabled) =>
-    set((state) => ({
-      isGroupView: enabled,
-      activeGroupId: enabled ? state.activeGroupId : "",
-    })),
-
-  setActiveGroupId: (groupId) =>
-    set({
-      activeGroupId: groupId,
-      activeTag: "",
-      isGroupView: Boolean(groupId) || get().isGroupView,
-    }),
+  ...INITIAL_SHARED_LIBRARY_STATE,
+  ...createSharedLibraryActions(set, get, { loadFromFS, debouncedSave, persistBookUpdate }),
 
   addBook: async (book) => {
     set((state) => ({ books: [...state.books, book] }));
@@ -821,25 +682,6 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
     debouncedSave("library-books", get().books);
   },
-
-  updateBook: async (bookId, updates) => {
-    set((state) => ({
-      books: state.books.map((b) => (b.id === bookId ? { ...b, ...updates } : b)),
-      allTags:
-        updates.tags !== undefined
-          ? Array.from(new Set([...state.allTags, ...updates.tags])).sort()
-          : state.allTags,
-    }));
-    debouncedSave("library-books", get().books);
-    await persistBookUpdate(bookId, updates).catch((err) =>
-      console.error("Failed to update book in database:", err),
-    );
-  },
-
-  setFilter: (filter) => set((state) => ({ filter: { ...state.filter, ...filter } })),
-  setViewMode: (mode) => set({ viewMode: mode }),
-  setSortField: (field) => set((state) => ({ filter: { ...state.filter, sortField: field } })),
-  setSortOrder: (order) => set((state) => ({ filter: { ...state.filter, sortOrder: order } })),
 
   importBooks: async (files) => {
     set({ isImporting: true });
@@ -1326,176 +1168,5 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     }
 
     return restoredBook;
-  },
-
-  setActiveTag: (tag) => set({ activeTag: tag, activeGroupId: "" }),
-
-  addTag: (tag) => {
-    const trimmed = tag.trim();
-    if (!trimmed) return;
-    set((state) => {
-      if (state.allTags.includes(trimmed)) return state;
-      const allTags = [...state.allTags, trimmed].sort();
-      debouncedSave("library-tags", allTags);
-      return { allTags };
-    });
-  },
-
-  addGroup: async (name) => {
-    const trimmed = name.trim();
-    if (!trimmed) return null;
-    const existing = get().groups.find((group) => group.name === trimmed);
-    if (existing) return existing;
-
-    try {
-      await db.initDatabase();
-      const group = await db.insertGroup({
-        name: trimmed,
-        sortOrder: get().groups.length,
-      });
-      const groups = [...get().groups, group].sort((a, b) => a.sortOrder - b.sortOrder);
-      set({ groups });
-      debouncedSave("library-groups", groups);
-      return group;
-    } catch (err) {
-      console.error("Failed to create group:", err);
-      return null;
-    }
-  },
-
-  renameGroup: (groupId, name) => {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    set((state) => {
-      const groups = state.groups.map((group) =>
-        group.id === groupId ? { ...group, name: trimmed, updatedAt: Date.now() } : group,
-      );
-      debouncedSave("library-groups", groups);
-      return { groups };
-    });
-    db.updateGroup(groupId, { name: trimmed }).catch((err) =>
-      console.error("Failed to rename group:", err),
-    );
-  },
-
-  removeGroup: async (groupId) => {
-    set((state) => {
-      const groups = state.groups.filter((group) => group.id !== groupId);
-      const books = state.books.map((book) =>
-        book.groupId === groupId ? { ...book, groupId: undefined } : book,
-      );
-      debouncedSave("library-groups", groups);
-      debouncedSave("library-books", books);
-      return {
-        groups,
-        books,
-        activeGroupId: state.activeGroupId === groupId ? "" : state.activeGroupId,
-        isGroupView: state.activeGroupId === groupId ? true : state.isGroupView,
-      };
-    });
-    try {
-      await db.deleteGroup(groupId);
-      const [books, groups] = await Promise.all([db.getBooks(), db.getGroups()]);
-      set((state) => ({
-        books,
-        groups,
-        activeGroupId: keepActiveGroupId(state.activeGroupId, groups),
-      }));
-      debouncedSave("library-groups", groups);
-      debouncedSave("library-books", books);
-    } catch (err) {
-      console.error("Failed to delete group:", err);
-    }
-  },
-
-  moveBookToGroup: (bookId, groupId) => {
-    get().moveBooksToGroup([bookId], groupId);
-  },
-
-  moveBooksToGroup: (bookIds, groupId) => {
-    const targetIds = new Set(bookIds);
-    set((state) => {
-      const books = state.books.map((book) =>
-        targetIds.has(book.id) ? { ...book, groupId } : book,
-      );
-      debouncedSave("library-books", books);
-      return { books };
-    });
-    for (const bookId of bookIds) {
-      db.updateBook(bookId, { groupId }).catch((err) =>
-        console.error("Failed to move book to group:", err),
-      );
-    }
-  },
-
-  removeBookFromGroup: (bookId) => {
-    get().moveBookToGroup(bookId, undefined);
-  },
-
-  removeTag: (tag) => {
-    set((state) => {
-      const allTags = state.allTags.filter((t) => t !== tag);
-      const books = state.books.map((b) =>
-        b.tags.includes(tag) ? { ...b, tags: b.tags.filter((t) => t !== tag) } : b,
-      );
-      debouncedSave("library-tags", allTags);
-      debouncedSave("library-books", books);
-      return { allTags, books, activeTag: state.activeTag === tag ? "" : state.activeTag };
-    });
-    const books = get().books;
-    for (const b of books) {
-      db.updateBook(b.id, { tags: b.tags }).catch((err) =>
-        console.warn("[Library] Failed to update book tags:", err),
-      );
-    }
-  },
-
-  renameTag: (oldName, newName) => {
-    const trimmed = newName.trim();
-    if (!trimmed || trimmed === oldName) return;
-    set((state) => {
-      const allTags = state.allTags.map((t) => (t === oldName ? trimmed : t)).sort();
-      const books = state.books.map((b) =>
-        b.tags.includes(oldName)
-          ? { ...b, tags: b.tags.map((t) => (t === oldName ? trimmed : t)) }
-          : b,
-      );
-      debouncedSave("library-tags", allTags);
-      debouncedSave("library-books", books);
-      return { allTags, books, activeTag: state.activeTag === oldName ? trimmed : state.activeTag };
-    });
-    for (const b of get().books) {
-      if (b.tags.includes(trimmed)) {
-        db.updateBook(b.id, { tags: b.tags }).catch((err) =>
-          console.warn("[Library] Failed to update book tags:", err),
-        );
-      }
-    }
-  },
-
-  addTagToBook: (bookId, tag) => {
-    set((state) => {
-      const books = state.books.map((b) =>
-        b.id === bookId && !b.tags.includes(tag) ? { ...b, tags: [...b.tags, tag] } : b,
-      );
-      const allTags = state.allTags.includes(tag) ? state.allTags : [...state.allTags, tag].sort();
-      debouncedSave("library-books", books);
-      debouncedSave("library-tags", allTags);
-      return { books, allTags };
-    });
-    const book = get().books.find((b) => b.id === bookId);
-    if (book) db.updateBook(bookId, { tags: book.tags }).catch(() => {});
-  },
-
-  removeTagFromBook: (bookId, tag) => {
-    set((state) => {
-      const books = state.books.map((b) =>
-        b.id === bookId ? { ...b, tags: b.tags.filter((t) => t !== tag) } : b,
-      );
-      debouncedSave("library-books", books);
-      return { books };
-    });
-    const book = get().books.find((b) => b.id === bookId);
-    if (book) db.updateBook(bookId, { tags: book.tags }).catch(() => {});
   },
 }));

@@ -25,6 +25,15 @@ import {
   normalizeTTSDebugSegments,
   normalizeTTSDebugText,
 } from "./tts-debug-utils";
+import {
+  previewTTSQueue,
+  filterDistinctTTSSegments,
+  dedupeTTSSegments,
+  areTTSSegmentListsEqual,
+  mergeUniqueTTSSegments,
+  normalizeExtractedTTSSegments,
+  getTTSLyricContext,
+} from "./reader-tts-helpers";
 
 export type TTSSegment = VisibleTTSSegment;
 
@@ -115,41 +124,6 @@ const TTS_CONTEXT_WINDOW = 12;
 const TTS_DYNAMIC_APPEND_THRESHOLD = 18;
 const TTS_DYNAMIC_APPEND_SEGMENTS = 72;
 const TTS_NEXT_CHAPTER_PREFETCH_SEGMENTS = 500;
-
-function normalizeTTSSegmentIdentityText(text?: string | null) {
-  return (text || "").replace(/\s+/g, " ").trim();
-}
-
-function stripCfiAssertions(value: string) {
-  return value.replace(/\[[^\]]*\]/g, "");
-}
-
-function getTTSCfiStartIdentity(cfi?: string | null) {
-  const raw = (cfi || "").trim();
-  if (!raw) return "";
-  const inner = raw.startsWith("epubcfi(") && raw.endsWith(")") ? raw.slice(8, -1) : raw;
-  const bangIndex = inner.indexOf("!");
-  if (bangIndex < 0) return stripCfiAssertions(inner);
-
-  const sectionPath = stripCfiAssertions(inner.slice(0, bangIndex));
-  const localPath = stripCfiAssertions(inner.slice(bangIndex + 1));
-  const commaIndex = localPath.indexOf(",");
-  if (commaIndex < 0) return `${sectionPath}!${localPath}`;
-
-  const commonPath = localPath.slice(0, commaIndex);
-  const rangePath = localPath.slice(commaIndex + 1);
-  const rangeEndIndex = rangePath.indexOf(",");
-  const startPath = rangeEndIndex >= 0 ? rangePath.slice(0, rangeEndIndex) : rangePath;
-  return `${sectionPath}!${commonPath}${startPath}`;
-}
-
-function previewTTSQueue(segments: TTSSegment[], limit = 8) {
-  return segments.slice(0, limit).map((segment, index) => ({
-    index,
-    cfi: segment.cfi || null,
-    text: normalizeTTSDebugText(segment.text),
-  }));
-}
 
 export function useReaderTTS({
   bookId,
@@ -341,12 +315,6 @@ export function useReaderTTS({
   }, [ttsChunkOffset]);
 
   // ─── Derived values ─────────────────────────────────────────────────────────
-  const getTTSSegmentIdentity = useCallback(
-    (segment: TTSSegment | null | undefined) =>
-      `${getTTSCfiStartIdentity(segment?.cfi)}::${normalizeTTSSegmentIdentityText(segment?.text)}`,
-    [],
-  );
-
   const allLyricSegments = useMemo(
     () => [...ttsPrevPageSegments, ...ttsSegments, ...ttsFutureSegments],
     [ttsFutureSegments, ttsPrevPageSegments, ttsSegments],
@@ -436,71 +404,6 @@ export function useReaderTTS({
     );
   }, [bookId, currentCfi, resolvedTTSSegmentCfi]);
 
-  const dedupeTTSSegments = useCallback(
-    (segments: TTSSegment[]) => {
-      const seenIdentities = new Set<string>();
-      const result: TTSSegment[] = [];
-      for (const segment of segments) {
-        if (!segment.text.trim()) continue;
-        const identity = getTTSSegmentIdentity(segment);
-        if (seenIdentities.has(identity)) continue;
-        seenIdentities.add(identity);
-        result.push(segment);
-      }
-      return result;
-    },
-    [getTTSSegmentIdentity],
-  );
-
-  const filterDistinctTTSSegments = useCallback(
-    (incoming: TTSSegment[], ...existingGroups: TTSSegment[][]) => {
-      const blockedIdentities = new Set<string>();
-      for (const segment of existingGroups.flat()) {
-        blockedIdentities.add(getTTSSegmentIdentity(segment));
-      }
-      const result: TTSSegment[] = [];
-      for (const segment of dedupeTTSSegments(incoming)) {
-        const identity = getTTSSegmentIdentity(segment);
-        if (blockedIdentities.has(identity)) continue;
-        blockedIdentities.add(identity);
-        result.push(segment);
-      }
-      return result;
-    },
-    [dedupeTTSSegments, getTTSSegmentIdentity],
-  );
-
-  const areTTSSegmentListsEqual = useCallback((a: TTSSegment[], b: TTSSegment[]) => {
-    if (a === b) return true;
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if ((a[i]?.cfi || null) !== (b[i]?.cfi || null)) return false;
-      if ((a[i]?.text || "").trim() !== (b[i]?.text || "").trim()) return false;
-    }
-    return true;
-  }, []);
-
-  const mergeUniqueTTSSegments = useCallback(
-    (base: TTSSegment[], incoming: TTSSegment[], direction: "prepend" | "append" = "append") => {
-      const ordered = direction === "prepend" ? [...incoming, ...base] : [...base, ...incoming];
-      return dedupeTTSSegments(ordered);
-    },
-    [dedupeTTSSegments],
-  );
-
-  const normalizeExtractedTTSSegments = useCallback(
-    (segments: TTSSegment[]) =>
-      dedupeTTSSegments(
-        (segments || [])
-          .map((segment) => ({
-            text: segment.text.trim(),
-            cfi: segment.cfi,
-          }))
-          .filter((segment) => segment.text.length > 0),
-      ),
-    [dedupeTTSSegments],
-  );
-
   const findReadableSectionTTSSegments = useCallback(
     async (
       startSectionIndex: number,
@@ -521,7 +424,7 @@ export function useReaderTTS({
       }
       return null;
     },
-    [bridgeRef, normalizeExtractedTTSSegments],
+    [bridgeRef],
   );
 
   // ─── Context cache ──────────────────────────────────────────────────────────
@@ -549,16 +452,8 @@ export function useReaderTTS({
         .getTTSSegmentContext(cfi, before, after)
         .then((context) => {
           const normalized = {
-            before: dedupeTTSSegments(
-              (context.before || [])
-                .map((segment) => ({ text: segment.text.trim(), cfi: segment.cfi }))
-                .filter((segment) => segment.text.length > 0),
-            ),
-            after: dedupeTTSSegments(
-              (context.after || [])
-                .map((segment) => ({ text: segment.text.trim(), cfi: segment.cfi }))
-                .filter((segment) => segment.text.length > 0),
-            ),
+            before: normalizeExtractedTTSSegments(context.before),
+            after: normalizeExtractedTTSSegments(context.after),
           };
           ttsContextCacheRef.current.set(key, normalized);
           while (ttsContextCacheRef.current.size > TTS_CONTEXT_CACHE_LIMIT) {
@@ -575,7 +470,7 @@ export function useReaderTTS({
       ttsContextInflightRef.current.set(key, request);
       return request;
     },
-    [bridgeRef, dedupeTTSSegments],
+    [bridgeRef],
   );
 
   // ─── getNormalizedVisibleTTSSegments ───────────────────────────────────────
@@ -739,16 +634,13 @@ export function useReaderTTS({
           : Promise.resolve({ before: [], after: [] }),
       ]);
 
-      const previous = filterDistinctTTSSegments(
-        [...(leadingContext.before || []), ...(centerContext.before || [])],
+      const { previous, future } = getTTSLyricContext(
         ttsSegmentsRef.current,
-      ).slice(-(TTS_CONTEXT_WINDOW * 2));
-
-      const future = filterDistinctTTSSegments(
-        [...(centerContext.after || []), ...(trailingContext.after || [])],
-        previous,
-        ttsSegmentsRef.current,
-      ).slice(0, TTS_CONTEXT_WINDOW * 2);
+        leadingContext,
+        centerContext,
+        trailingContext,
+        TTS_CONTEXT_WINDOW * 2,
+      );
 
       if (ttsLyricPrimeRequestIdRef.current !== requestId) {
         return;
@@ -774,10 +666,7 @@ export function useReaderTTS({
       });
     },
     [
-      areTTSSegmentListsEqual,
-      filterDistinctTTSSegments,
       getCachedTTSSegmentContext,
-      mergeUniqueTTSSegments,
     ],
   );
 
@@ -963,7 +852,6 @@ export function useReaderTTS({
     currentChapter,
     currentSectionIndex,
     findReadableSectionTTSSegments,
-    filterDistinctTTSSegments,
   ]);
 
   // ─── recoverTTSLyricsState ────────────────────────────────────────────────
@@ -1111,8 +999,6 @@ export function useReaderTTS({
     bookId,
     bridgeRef,
     currentCfi,
-    dedupeTTSSegments,
-    filterDistinctTTSSegments,
     getCachedTTSSegmentContext,
     getNormalizedVisibleTTSSegments,
     resolvedTTSSegmentCfi,
@@ -1229,7 +1115,6 @@ export function useReaderTTS({
     currentCfi,
     currentTTSSegment,
     getCachedTTSSegmentContext,
-    mergeUniqueTTSSegments,
     currentSectionIndex,
     queueTTSChapterTransition,
     ttsContinuousEnabled,
@@ -1336,13 +1221,10 @@ export function useReaderTTS({
     },
     [
       bridgeRef,
-      dedupeTTSSegments,
-      filterDistinctTTSSegments,
       getCachedTTSSegmentContext,
       getNormalizedVisibleTTSSegments,
       handleTTSPageEnd,
       logTTSExtractionDiagnostics,
-      mergeUniqueTTSSegments,
       syncTTSChunkOffset,
       ttsContinuousEnabled,
       ttsPlay,
@@ -1481,12 +1363,10 @@ export function useReaderTTS({
       bookTitle,
       currentChapter,
       currentCfi,
-      filterDistinctTTSSegments,
       getCachedTTSSegmentContext,
       handleTTSPageEnd,
       logTTSExtractionDiagnostics,
       getNormalizedVisibleTTSSegments,
-      mergeUniqueTTSSegments,
       prefetchNextChapterTTSSegments,
       primeTTSLyricContext,
       setShowControls,
@@ -1916,9 +1796,7 @@ export function useReaderTTS({
       ttsLoadMoreAboveRef.current = null;
     }
   }, [
-    filterDistinctTTSSegments,
     getCachedTTSSegmentContext,
-    mergeUniqueTTSSegments,
     ttsPrevPageSegments,
     ttsSegments,
   ]);
@@ -1962,9 +1840,7 @@ export function useReaderTTS({
       ttsLoadMoreBelowRef.current = null;
     }
   }, [
-    filterDistinctTTSSegments,
     getCachedTTSSegmentContext,
-    mergeUniqueTTSSegments,
     ttsFutureSegments,
     ttsPrevPageSegments,
     ttsSegments,
@@ -2466,9 +2342,7 @@ export function useReaderTTS({
     })();
   }, [
     bookId,
-    filterDistinctTTSSegments,
     getCachedTTSSegmentContext,
-    mergeUniqueTTSSegments,
     prefetchNextChapterTTSSegments,
     ttsAppend,
     ttsChunkOffset,
